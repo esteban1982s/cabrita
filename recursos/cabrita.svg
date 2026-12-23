@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs><clipPath id="cuadro"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath></defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#151a2c"/>
+  <rect x="100" y="487" width="824" height="63" fill="#3c3489" clip-path="url(#cuadro)"/>
+  <g transform="translate(512 514) scale(0.94) translate(-512 -525)">
+    <path d="M452 392 C 432 316, 386 276, 318 268" stroke="#f2e6cc" stroke-width="56" stroke-linecap="round" fill="none"/>
+    <path d="M572 392 C 592 316, 638 276, 706 268" stroke="#f2e6cc" stroke-width="56" stroke-linecap="round" fill="none"/>
+    <path d="M384 446 C 340 424, 300 428, 278 452 C 312 476, 350 478, 388 466 Z" fill="#fbf7f0"/>
+    <path d="M640 446 C 684 424, 724 428, 746 452 C 712 476, 674 478, 636 466 Z" fill="#fbf7f0"/>
+    <path d="M412 384 H 612 C 650 384, 664 412, 662 446 L 654 590 C 646 690, 586 732, 512 732 C 438 732, 378 690, 370 590 L 362 446 C 360 412, 374 384, 412 384 Z" fill="#fbf7f0"/>
+    <path d="M444 508 Q 466 482 488 508" stroke="#151a2c" stroke-width="16" stroke-linecap="round" fill="none"/><path d="M536 508 Q 558 482 580 508" stroke="#151a2c" stroke-width="16" stroke-linecap="round" fill="none"/>
+    <path d="M444 800 H 478 V 772 H 512 V 800 H 546 V 772 H 580" stroke="#5dcaa5" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  </g>
+</svg>

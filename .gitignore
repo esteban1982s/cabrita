@@ -1,0 +1,15 @@
+# Compilados
+*.o
+goattracker2/linux/*
+!goattracker2/linux/goattracker.1
+herramientas/gt2wav
+herramientas/espectro
+herramientas/altura
+Cabrita.app/
+distribucion/
+repositorio/
+# Copias de seguridad y archivos del sistema
+_backups/
+*.bak*
+.DS_Store
+__MACOSX/
