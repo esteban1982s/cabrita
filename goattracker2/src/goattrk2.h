@@ -4,7 +4,7 @@
 #ifndef GOATTRK2_H
 #define GOATTRK2_H
 
-#define PROGRAMNAME "$VER: Cabrita 0.1"
+#define PROGRAMNAME "$VER: Cabrita 0.2"
 #define PATCHNAME "basado en GoatTracker 2.76"
 
 #include <unistd.h>

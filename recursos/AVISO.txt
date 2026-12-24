@@ -1,7 +1,7 @@
 CABRITA — aviso de licencia / license notice
 ============================================
 
-Cabrita 0.1
+Cabrita 0.2
 Copyright © 2026 Esteban Sebastiani
 
 Cabrita es un programa derivado de GoatTracker 2.76 «Silver Fork»
@@ -11,8 +11,8 @@ idioma automático), orden de escritura del SID sin «ADSR bug», correcciones d
 exportador gt2reloc y otros cambios. Los archivos modificados están marcados en
 el código fuente, y la lista de cambios está en CAMBIOS.md.
 
-Código fuente: el instalador (Cabrita-0.1.dmg) trae el código fuente completo
-en cabrita-0.1-fuente.tar.gz, con las instrucciones para compilarlo. También está
+Código fuente: el instalador (Cabrita-0.2.dmg) trae el código fuente completo
+en cabrita-0.2-fuente.tar.gz, con las instrucciones para compilarlo. También está
 en https://github.com/esteban1982s/cabrita
 
 Este programa es software libre: podés redistribuirlo y/o modificarlo bajo los

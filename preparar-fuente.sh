@@ -9,7 +9,7 @@
 # No corta ante un error: sigue y al final lista lo que falló.
 
 BASE="${0:A:h}"
-VERSION="0.1"
+VERSION="0.2"
 DIST="$BASE/distribucion"
 NOMBRE="cabrita-$VERSION-fuente"
 DEST="$DIST/$NOMBRE"

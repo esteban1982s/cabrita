@@ -1125,7 +1125,7 @@ static GSkinMenuTarget *target = nil;
   NSTextField *tag = label(L(@"Un tracker para el chip SID de la Commodore 64", @"A tracker for the Commodore 64 SID chip"),
                            [NSFont systemFontOfSize:13], ncol(t->dim), NSTextAlignmentCenter);
   [tag setFrame:NSMakeRect(0, H - 258, W, 20)]; [v addSubview:tag];
-  NSString *ver = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"0.1";
+  NSString *ver = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"0.2";
   NSTextField *vl = label([NSString stringWithFormat:L(@"Versión %@ · Apple Silicon", @"Version %@ · Apple Silicon"), ver],
                           rounded(12, NSFontWeightMedium), ncol(t->accent), NSTextAlignmentCenter);
   [vl setFrame:NSMakeRect(0, H - 282, W, 18)]; [v addSubview:vl];

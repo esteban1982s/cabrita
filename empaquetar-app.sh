@@ -14,7 +14,7 @@ BASE="${0:A:h}"
 APP="$BASE/Cabrita.app"
 BIN="$BASE/goattracker2/linux/goattrk2"
 REC="$BASE/recursos"
-VERSION="0.1"
+VERSION="0.2"
 
 SDL12="$(brew --prefix sdl12-compat)/lib/libSDL-1.2.0.dylib"
 SDL2="$(brew --prefix sdl2-compat)/lib/libSDL2-2.0.0.dylib"
