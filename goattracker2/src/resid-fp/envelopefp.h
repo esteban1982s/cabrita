@@ -1,3 +1,6 @@
+// Cabrita: archivo modificado por Esteban Sebastiani (diciembre de 2026) a partir de
+// GoatTracker 2.76 "Silver Fork". Lista de cambios en CAMBIOS.md. Licencia GPL v2 o posterior.
+//
 //  ---------------------------------------------------------------------------
 //  This file is part of reSID, a MOS6581 SID emulator engine.
 //  Copyright (C) 2004  Dag Lem <resid@nimrod.no>
@@ -50,6 +53,7 @@ public:
   reg8 readENV();
 
   inline float output();
+  reg8 level() { return envelope_counter; }   // Cabrita: envelope level, for the meters
 
 protected:
   void set_nonlinearity(float nl);

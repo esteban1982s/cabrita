@@ -46,7 +46,18 @@ int skin_fileselector(char *name, char *path, const char *filter, const char *ti
 void skin_panels_clear(void);
 void skin_panel(float x0, float y0, float x1, float y1, int kind);
 void skin_box(int x0, int y0, int x1, int y1, int titled);   // around text rows/columns (inclusive)
-int skin_commit(void);                                       // 1 if the background changed
+void skin_prepareframe(const unsigned *scr, unsigned *prev, int columns);   // beat bands
+int skin_rowpx(int y);                                       // top pixel of a grid row (both sides)
+int skin_rowh(int y);
+int skin_extrarows(void);   // empty rows added under titles (the help scrolls a bit further)                                        // height covering the row on both sides
+void skin_toolstate(int editmode, int playing, int lastplay, const char *lcd);   // toolbar state
+int skin_toolmouse(int px, int py, int down);                // toolbar hover and clicks
+extern int (*skin_toolhook)(int action);                     // set by the editor: transport, edit areas
+extern int skin_inhelp;                                      // the help is on screen
+void skin_sethelp(int on);                                   // (its toolbar button is lit and closes it)
+void skin_cellat(int px, int py, int *cx, int *cy);          // grid cell under a pixel
+int skin_commit(void);                                       // 1: background changed, 2: only the toolbar
+void skin_drawtoolbar(void *sdlsurface);                                       // 1 if the background changed
 #else
 #define skin_panels_clear()
 #define skin_panel(a, b, c, d, e)

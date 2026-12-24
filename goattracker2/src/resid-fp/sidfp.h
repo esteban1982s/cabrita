@@ -1,3 +1,6 @@
+// Cabrita: archivo modificado por Esteban Sebastiani (diciembre de 2026) a partir de
+// GoatTracker 2.76 "Silver Fork". Lista de cambios en CAMBIOS.md. Licencia GPL v2 o posterior.
+//
 //  ---------------------------------------------------------------------------
 //  This file is part of reSID, a MOS6581 SID emulator engine.
 //  Copyright (C) 2004  Dag Lem <resid@nimrod.no>
@@ -48,6 +51,7 @@ public:
   
   // Read/write registers.
   reg8 read(reg8 offset);
+  reg8 envlevel(int v) { return voice[v].envlevel(); }   // Cabrita: for the meters
   void write(reg8 offset, reg8 value);
   void mute(reg8 channel, bool enable);
 

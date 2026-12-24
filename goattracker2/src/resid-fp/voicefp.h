@@ -1,3 +1,6 @@
+// Cabrita: archivo modificado por Esteban Sebastiani (diciembre de 2026) a partir de
+// GoatTracker 2.76 "Silver Fork". Lista de cambios en CAMBIOS.md. Licencia GPL v2 o posterior.
+//
 //  ---------------------------------------------------------------------------
 //  This file is part of reSID, a MOS6581 SID emulator engine.
 //  Copyright (C) 2004  Dag Lem <resid@nimrod.no>
@@ -27,6 +30,7 @@
 class VoiceFP
 {
 public:
+  reg8 envlevel() { return envelope.level(); }   // Cabrita: for the meters
   VoiceFP();
 
   void set_chip_model(chip_model model);

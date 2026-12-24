@@ -38,6 +38,8 @@ int gcmdline = 0;      // Cabrita: -G given on the command line (classic tuning)
 void cabrita_settingschanged(void);
 void do_sound_init();
 void cabrita_openfile(const char *path);
+extern int cabrita_lastplay;
+int cabrita_toolaction(int a);
 static void applymousecycle(int d);
 int cabrita_savecopy(const char *dir, const char *name);
 int cabrita_settempo(int a, int b);
@@ -451,6 +453,7 @@ int main(int argc, char **argv)
 #if GSKIN_AVAILABLE
 	skin_openhook = cabrita_openfile;
 	skin_savehook = cabrita_savecopy;
+	skin_toolhook = cabrita_toolaction;
 	skin_tempohook = cabrita_settempo;
 #endif
 
@@ -799,6 +802,24 @@ int cabrita_settempo(int a, int b)
 	if (!done && a != b) { ltable[STBL][idx - 1] = 0; rtable[STBL][idx - 1] = 0; }
 	if (undoValidateUndoAreas(ed) == 0) undoFreeUndoObject((GTUNDO_OBJECT *)ed);
 	return done;
+}
+
+// Cabrita: toolbar actions (transport 1-4, edit areas 10-14)
+int cabrita_toolaction(int a)
+{
+	switch (a)
+	{
+	case 1: initsong(editorInfo.esnum, PLAY_BEGINNING); followplay = 1; cabrita_lastplay = 0; break;
+	case 2: initsong(editorInfo.esnum, PLAY_POS); followplay = 1; cabrita_lastplay = 1; break;
+	case 3: initsong(editorInfo.esnum, PLAY_PATTERN); followplay = 1; cabrita_lastplay = 2; break;
+	case 4: stopsong(); break;
+	case 10: editorInfo.editmode = EDIT_PATTERN; break;
+	case 11: editorInfo.editmode = EDIT_ORDERLIST; break;
+	case 12: editorInfo.editmode = EDIT_INSTRUMENT; break;
+	case 13: editorInfo.editmode = EDIT_TABLES; break;
+	case 14: editorInfo.editmode = EDIT_NAMES; break;
+	}
+	return 1;
 }
 
 // Cabrita: save a copy of the current song (for Check Song and Export WAV) without
@@ -1247,19 +1268,6 @@ void mousecommands_gt(void)
 			mutechannel(c);
 	}
 
-	// Cabrita: transport buttons in the bottom bar (see printstatus)
-	if ((skin_active) && (!prevmouseb) && (mouseb == MOUSEB_LEFT) && (mousey >= 35) && (mousey <= 36) &&
-	    (mousex >= 25) && (mousex < 25 + 52) && ((mousex - 25) % 13 <= 11))
-	{
-		switch ((mousex - 25) / 13)
-		{
-			case 0: initsong(editorInfo.esnum, PLAY_BEGINNING); followplay = 1; break;
-			case 1: initsong(editorInfo.esnum, PLAY_POS); followplay = 1; break;
-			case 2: initsong(editorInfo.esnum, PLAY_PATTERN); followplay = 1; break;
-			case 3: stopsong(); break;
-		}
-	}
-
 	// Titlebar actions
 	if (!menu)
 	{
@@ -1497,16 +1505,19 @@ void generalcommands(void)
 	case KEY_F1:
 		initsong(editorInfo.esnum, PLAY_BEGINNING);
 		followplay = !shiftpressed;   // follow playback by default; Shift = do not follow
+		cabrita_lastplay = 0;
 		break;
 
 	case KEY_F2:
 		initsong(editorInfo.esnum, PLAY_POS);
 		followplay = !shiftpressed;   // follow playback by default; Shift = do not follow
+		cabrita_lastplay = 1;
 		break;
 
 	case KEY_F3:
 		initsong(editorInfo.esnum, PLAY_PATTERN);
 		followplay = !shiftpressed;   // follow playback by default; Shift = do not follow
+		cabrita_lastplay = 2;
 		break;
 
 	case KEY_F4:

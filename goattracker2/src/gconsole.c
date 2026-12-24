@@ -269,9 +269,19 @@ void printtextc(int y, int color, const char *text)
   printtext(x, y, color, text);
 }
 
+int bottomprompt = 0;   // Cabrita: a question is shown in the bottom bar (the meters step aside)
+
 void printtextcp(int cp, int y, int color, const char *text)
 {
   int x = cp - (textcells(text) / 2);
+
+  if ((y >= 35) && (skin_active))
+  {
+    // clear the middle of the bottom bar (meters and notes) so the question stands alone
+    printblank(20, 35, 58);
+    printblank(20, 36, 58);
+    bottomprompt = 1;
+  }
 
   printtext(x, y, color, text);
 }
@@ -284,6 +294,7 @@ void printblank(int x, int y, int length)
   if (!gfxinitted) return;
   if (y < 0) return;
   if (y >= MAX_ROWS) return;
+  if ((y == 36) && (x <= 21) && (length >= 50)) bottomprompt = 0;   // the question was answered
   while (length--)
   {
     setcharcolor(dptr, 0x20, 0x7);
@@ -380,8 +391,20 @@ void fliptoscreen(void)
   if (skin_active)
   {
     // Modern renderer: no software mouse sprite, cells painted by gskin.m
-    if (skin_commit() || gfx_redraw || skin_lastmain != skin_mainscreen)
+    int changed = skin_commit(), full = 0;
+    if (changed == 2 && !gfx_redraw && skin_lastmain == skin_mainscreen)
     {
+      // only the toolbar: copy its band, nothing else moves (no flicker)
+      if (gfx_lock())
+      {
+        skin_drawtoolbar(gfx_screen);
+        gfx_unlock();
+        SDL_UpdateRect(gfx_screen, 0, 0, skin_surfw, skin_rowpx(0));
+      }
+    }
+    else if (changed || gfx_redraw || skin_lastmain != skin_mainscreen)
+    {
+      // new background: repaint it and all the cells, then show everything at once
       gfx_redraw = 0;
       skin_lastmain = skin_mainscreen;
       memset(prevscrbuffer, 0xff, MAX_COLUMNS*MAX_ROWS*sizeof(unsigned));
@@ -389,9 +412,10 @@ void fliptoscreen(void)
       {
         skin_drawbackground(gfx_screen);
         gfx_unlock();
-        SDL_UpdateRect(gfx_screen, 0, 0, 0, 0);
+        full = 1;
       }
     }
+    skin_prepareframe(scrbuffer, prevscrbuffer, MAX_COLUMNS);
     if (!gfx_lock()) return;
     for (y = 0; y < MAX_ROWS; y++)
     {
@@ -408,11 +432,16 @@ void fliptoscreen(void)
       }
     }
     gfx_unlock();
+    if (full)
+    {
+      SDL_UpdateRect(gfx_screen, 0, 0, 0, 0);
+      memset(region, 0, sizeof region);
+    }
     for (y = 0; y < MAX_ROWS; y++)
     {
       if (region[y])
       {
-        SDL_UpdateRect(gfx_screen, skin_offx, skin_offy + y*fontheight, MAX_COLUMNS*fontwidth, fontheight);
+        SDL_UpdateRect(gfx_screen, 0, skin_rowpx(y), skin_surfw, skin_rowh(y));
         region[y] = 0;
       }
     }
@@ -697,12 +726,15 @@ void getkey(void)
   mouseb = mou_getbuttons();
   if (skin_active)
   {
-    // grid starts after the window margin
-    mousepixelx = (mousepixelx > (unsigned)skin_offx) ? mousepixelx - skin_offx : 0;
-    mousepixely = (mousepixely > (unsigned)skin_offy) ? mousepixely - skin_offy : 0;
+    // the toolbar takes the mouse when it is over it; the grid has margins and gaps
+    if (skin_toolmouse(mousepixelx, mousepixely, mouseb & MOUSEB_LEFT)) mouseb = 0;
+    skin_cellat(mousepixelx, mousepixely, &mousex, &mousey);
   }
-  mousex = mousepixelx / fontwidth;
-  mousey = mousepixely / fontheight;
+  else
+  {
+    mousex = mousepixelx / fontwidth;
+    mousey = mousepixely / fontheight;
+  }
 
   if (mouseb) mouseheld++;
   else mouseheld = 0;

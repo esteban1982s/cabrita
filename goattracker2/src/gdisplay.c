@@ -9,6 +9,7 @@
 
 #include "goattrk2.h"
 #include "gskin.h"
+#include "gcabrita.h"
 
 char *notename[] =
  {"C-0", "C#0", "D-0", "D#0", "E-0", "F-0", "F#0", "G-0", "G#0", "A-0", "A#0", "B-0",
@@ -72,7 +73,9 @@ void displayupdate(void)
   fliptoscreen();
 }
 
-#define TRANSPORTX 25   // Cabrita: first transport button (columns 25-76 of the bottom bar)
+extern int bottomprompt;
+#define METERX 21       // Cabrita: channel meters in the bottom bar (columns 21-76)
+int cabrita_lastplay = -1;   // Cabrita: 0 start, 1 position, 2 pattern: what started the song
 
 void printstatus(void)
 {
@@ -83,26 +86,53 @@ void printstatus(void)
   // boxes of the main screen (macOS skin): three channels, order list, instrument,
   // tables, song info and the bottom status bar
   skin_panels_clear();
-  for (c = 0; c < MAX_CHN; c++) skin_panel(1.4f + 15*c, 1.75f, 15.6f + 15*c, 34.25f, 2);
-  skin_panel(49.4f, 1.75f, 99.6f, 6.25f, 2);
-  skin_panel(49.4f, 6.75f, 99.6f, 13.25f, 2);
-  skin_panel(49.4f, 13.75f, 99.6f, 30.25f, 2);
-  skin_panel(49.4f, 30.75f, 99.6f, 34.25f, 0);
+  // (one empty column inside each side: channels span columns 1-15, 16-30, 31-45 with their
+  // data in 2-14, 17-29, 32-44; the right boxes span 49-100 with their data in 50-99)
+  for (c = 0; c < MAX_CHN; c++) skin_panel(1.0f + 15*c, 1.75f, 15.999f + 15*c, 34.25f, 2);
+  skin_panel(49.0f, 1.75f, 100.999f, 6.25f, 2);
+  skin_panel(49.0f, 6.75f, 100.999f, 13.25f, 2);
+  skin_panel(49.0f, 13.75f, 100.999f, 30.25f, 2);
+  skin_panel(49.0f, 30.75f, 100.999f, 34.25f, 0);
   skin_panel(0, 35, MAX_COLUMNS, MAX_ROWS, 1);
   if (skin_active)
   {
-    // Cabrita: clickable transport (same as F1-F4); STOP is lit while the song plays
-    for (c = 0; c < 4; c++)
-      skin_panel(TRANSPORTX + 13 * c - 0.6f, 35.1f, TRANSPORTX + 13 * c + 11.6f, 36.9f, (c == 3 && isplaying()) ? 4 : 3);
+    // the cursor row as a line across the three channels
+    {
+      int cy = 3 + editorInfo.eppos - editorInfo.epview;
+      if ((cy >= 3) && (cy <= 33)) skin_panel(1.15f, cy + 0.02f, 45.85f, cy + 0.98f, 8);
+    }
   }
 
   if ((mouseb > MOUSEB_LEFT) && (mousey <= 1) && (!eamode)) menu = 1;
+
+  if ((skin_active) && (!menu))
+  {
+    // Cabrita: the settings in the top bar as chips (5 = on, 6 = neutral)
+    #define CHIP(a, b, on) skin_panel((a), 0.14f, (b) + 1.0f, 0.86f, (on) ? 5 : 6)   // exact text cells; the padding is added when painting
+    CHIP(50, 51, editorInfo.finevibrato);
+    CHIP(53, 54, editorInfo.optimizepulse);
+    CHIP(56, 57, editorInfo.optimizerealtime);
+    CHIP(editorInfo.ntsc ? 59 : 60, 62, 0);
+    CHIP(64, 67, 0);
+    CHIP(69, 75, 0);
+    if (editorInfo.multiplier) CHIP((editorInfo.multiplier >= 10) ? 77 : 78, 79, 0);
+    else CHIP(77, 80, 0);
+    CHIP(82, 84, interpolate & 1);
+    CHIP(86, 87, interpolate & 2);
+    #undef CHIP
+  }
 
   printblankc(0, 0, 15+16, MAX_COLUMNS);
 
   if (!menu)
   {
-    if (!strlen(loadedsongfilename))
+    if (skin_active)
+    {
+      // Cabrita: the app name is already in the menu bar; here only the project
+      if (!strlen(loadedsongfilename)) sprintf(textbuffer, "%s", TR("Untitled project"));
+      else sprintf(textbuffer, "%s", loadedsongfilename);
+    }
+    else if (!strlen(loadedsongfilename))
       sprintf(textbuffer, "%s - %s", programname, patchname);
     else
       sprintf(textbuffer, "%s - %s", programname, loadedsongfilename);
@@ -154,19 +184,40 @@ void printstatus(void)
       printtext(76+10, 0, fg_active+16, "FP");
     }
 
-    { const char *h = TR("F12=HELP"); printtext(MAX_COLUMNS - (int)strlen(h), 0, 15+16, h); }
+    if (!skin_active) { const char *h = TR("F12=HELP"); printtext(MAX_COLUMNS - (int)strlen(h), 0, 15+16, h); }   // Cabrita: the toolbar has a help button
   }
   else
   {
     printtext(0, 0, 15+16, TR(" PLAY | PLAYPOS | PLAYPATT | STOP | LOAD | SAVE | PACK/RL | HELP | CLEAR | QUIT |"));
   }
 
+  // Cabrita: show the frame being heard (the player runs one audio buffer ahead)
+  PLAYVIEW pv;
+  int hasview = sound_getview(&pv);
+  #define VPATTPTR(c) (hasview ? pv.pattptr[c] : chn[c].pattptr)
+  #define VPATTNUM(c) (hasview ? pv.pattnum[c] : chn[c].pattnum)
+  #define VSONGPTR(c) (hasview ? pv.songptr[c] : chn[c].songptr)
+  #define VADVANCE(c) (hasview ? pv.advance[c] : chn[c].advance)
+  if (skin_active)
+  {
+    // Cabrita: state of the toolbar (edit area, what plays, the tempo display)
+    char lcd[64];
+    double bpm = (cabrita_bpmperiod() > 0) ? song_bpm : cabrita_naturalbpm();
+    snprintf(lcd, sizeof lcd, "%.2f BPM  %s", bpm, editorInfo.ntsc ? "NTSC" : "PAL");
+    { char *dot = strchr(lcd, '.'); if (dot && skin_spanish()) *dot = ','; }
+    skin_toolstate(editorInfo.editmode, isplaying(), cabrita_lastplay, lcd);
+  }
+  // For testing: CABRITA_LOG_SYNC=1 logs the player's row and the row on screen
+  if (getenv("CABRITA_LOG_SYNC") && isplaying())
+    fprintf(stderr, "sync reproductor %03d/%02d  pantalla %03d/%02d\n", chn[0].songptr, chn[0].pattptr / 4,
+            VSONGPTR(0), VPATTPTR(0) / 4);
+
   if ((followplay) && (isplaying()))
   {
     for (c = 0; c < MAX_CHN; c++)
     {
-      int newpos = chn[c].pattptr / 4;
-      if (chn[c].advance) editorUndoInfo.editorInfo[c].epnum = chn[c].pattnum;
+      int newpos = VPATTPTR(c) / 4;
+      if (VADVANCE(c)) editorUndoInfo.editorInfo[c].epnum = VPATTNUM(c);
 
       if (newpos > pattlen[editorUndoInfo.editorInfo[c].epnum]) newpos = pattlen[editorUndoInfo.editorInfo[c].epnum];
 
@@ -176,12 +227,12 @@ void printstatus(void)
         editorInfo.epview = newpos-VISIBLEPATTROWS/2;
       }
 
-      newpos = chn[c].songptr;
+      newpos = VSONGPTR(c);
       newpos--;
       if (newpos < 0) newpos = 0;
       if (newpos > songlen[editorInfo.esnum][c]) newpos = songlen[editorInfo.esnum][c];
 
-      if ((c == editorInfo.eschn) && (chn[c].advance))
+      if ((c == editorInfo.eschn) && (VADVANCE(c)))
       {
         editorInfo.eseditpos = newpos;
         if (newpos - editorInfo.esview < 0)
@@ -198,17 +249,27 @@ void printstatus(void)
 
   for (c = 0; c < MAX_CHN; c++)
   {
-    sprintf(textbuffer, TR("CHN %d PATT.%02X"), c+1, editorUndoInfo.editorInfo[c].epnum);
-    printtext(2+c*15, 2, CTITLE, textbuffer);
+    // Cabrita: the title starts in the same column as the row numbers (one column in);
+    // the pattern number stays in columns 13-14 (clicks change it)
+    if (skin_active)
+    {
+      sprintf(textbuffer, TR("CH %d PATT %02X"), c+1, editorUndoInfo.editorInfo[c].epnum);
+      printtext(3+c*15, 2, CTITLE, textbuffer);
+    }
+    else
+    {
+      sprintf(textbuffer, TR("CHN %d PATT.%02X"), c+1, editorUndoInfo.editorInfo[c].epnum);
+      printtext(2+c*15, 2, CTITLE, textbuffer);
+    }
 
     for (d = 0; d < VISIBLEPATTROWS; d++)
     {
       int p = editorInfo.epview+d;
       color = CNORMAL;
-      if ((editorUndoInfo.editorInfo[c].epnum == chn[c].pattnum) && (isplaying()))
+      if ((editorUndoInfo.editorInfo[c].epnum == VPATTNUM(c)) && (isplaying()))
       {
-        int chnrow = chn[c].pattptr / 4;
-        if (chnrow > pattlen[chn[c].pattnum]) chnrow = pattlen[chn[c].pattnum];
+        int chnrow = VPATTPTR(c) / 4;
+        if (chnrow > pattlen[VPATTNUM(c)]) chnrow = pattlen[VPATTNUM(c)];
         if (chnrow == p) color = CPLAYING;
       }
 
@@ -301,7 +362,7 @@ void printstatus(void)
   printtext(40+10, 2, CTITLE, textbuffer);
   for (c = 0; c < MAX_CHN; c++)
   {
-    sprintf(textbuffer, " %d ", c+1);
+    sprintf(textbuffer, skin_active ? "%d  " : " %d ", c+1);   // Cabrita: aligned with the other boxes
     printtext(40+10, 3+c, 15, textbuffer);
     for (d = 0; d < VISIBLEORDERLIST; d++)
     {
@@ -309,10 +370,10 @@ void printstatus(void)
       color = CNORMAL;
       if (isplaying())
       {
-        int chnpos = chn[c].songptr;
+        int chnpos = VSONGPTR(c);
         chnpos--;
         if (chnpos < 0) chnpos = 0;
-        if ((p == chnpos) && (chn[c].advance)) color = CPLAYING;
+        if ((p == chnpos) && (VADVANCE(c))) color = CPLAYING;
       }
       if (p == editorUndoInfo.editorInfo[c].espos) color = CEDIT;
       if ((editorUndoInfo.editorInfo[c].esend) && (p == editorUndoInfo.editorInfo[c].esend)) color = CEDIT;
@@ -539,19 +600,20 @@ void printstatus(void)
 
   if (isplaying()) printtext(10, 35, CTITLE, TR("PLAYING"));
   else printtext(10, 35, CTITLE, TR("STOPPED"));
+  int vtmin = hasview ? pv.tmin : timemin, vtsec = hasview ? pv.tsec : timesec, vtframe = hasview ? pv.tframe : timeframe;
   if (editorInfo.multiplier)
   {
     if (!editorInfo.ntsc)
-      sprintf(textbuffer, " %02d%c%02d ", timemin, timechar[timeframe/(25* editorInfo.multiplier) & 1], timesec);
+      sprintf(textbuffer, " %02d%c%02d ", vtmin, timechar[vtframe/(25* editorInfo.multiplier) & 1], vtsec);
     else
-      sprintf(textbuffer, " %02d%c%02d ", timemin, timechar[timeframe/(30* editorInfo.multiplier) & 1], timesec);
+      sprintf(textbuffer, " %02d%c%02d ", vtmin, timechar[vtframe/(30* editorInfo.multiplier) & 1], vtsec);
   }
   else
   {
     if (!editorInfo.ntsc)
-      sprintf(textbuffer, " %02d%c%02d ", timemin, timechar[(timeframe/13) & 1], timesec);
+      sprintf(textbuffer, " %02d%c%02d ", vtmin, timechar[(vtframe/13) & 1], vtsec);
     else
-      sprintf(textbuffer, " %02d%c%02d ", timemin, timechar[(timeframe/15) & 1], timesec);
+      sprintf(textbuffer, " %02d%c%02d ", vtmin, timechar[(vtframe/15) & 1], vtsec);
   }
 
 //  sprintf(textbuffer, "%d,%d", editorInfo.epchn, editorUndoInfo.editorInfo[editorInfo.epchn].epnum);
@@ -561,11 +623,11 @@ void printstatus(void)
   printtext(80, 35, CTITLE, TR(" CHN1   CHN2   CHN3 "));
   for (c = 0; c < MAX_CHN; c++)
   {
-    int chnpos = chn[c].songptr;
-    int chnrow = chn[c].pattptr/4;
+    int chnpos = VSONGPTR(c);
+    int chnrow = VPATTPTR(c)/4;
     chnpos--;
     if (chnpos < 0) chnpos = 0;
-    if (chnrow > pattlen[chn[c].pattnum]) chnrow = pattlen[chn[c].pattnum];
+    if (chnrow > pattlen[VPATTNUM(c)]) chnrow = pattlen[VPATTNUM(c)];
     if (chnrow >= 100) chnrow -= 100;
 
     sprintf(textbuffer, "%03d/%02d",
@@ -576,18 +638,31 @@ void printstatus(void)
   if (editorInfo.etlock) printtext(78, 36, CTITLE, " ");
     else printtext(78, 36, CTITLE, "U");
 
-  if (skin_active)
+  if ((skin_active) && (!bottomprompt))
   {
-    static const char *lbl[4] = { "START", "POSITION", "PATTERN", "STOP" };
-    static const char *ico[4] = { "\x82", "\x80", "\x83", "\x81" };
-    static const char *fk[4] = { "F1", "F2", "F3", "F4" };
-    for (c = 0; c < 4; c++)
+    // Cabrita: a level meter per channel (the SID envelope) and the note being heard
+    for (c = 0; c < MAX_CHN; c++)
     {
-      int x = TRANSPORTX + 13 * c;
-      printblank(x, 35, 12); printblank(x, 36, 12);
-      printtext(x + 1, 35, CTITLE, ico[c]);
-      printtext(x + 3, 35, CTITLE, TR(lbl[c]));
-      printtext(x + 3, 36, CEDIT, fk[c]);
+      int x0 = METERX + 19 * c, lvl = hasview ? pv.env[c] * 96 / 255 : 0, i;
+      int mcol = chn[c].mute ? CMUTE : CEDIT;
+      char m[13];
+      for (i = 0; i < 12; i++)
+      {
+        int k = lvl - i * 8;
+        if (k < 0) k = 0;
+        if (k > 8) k = 8;
+        m[i] = (char)(0x84 + k);
+      }
+      m[12] = 0;
+      sprintf(textbuffer, "%d", c + 1);
+      printtext(x0, 35, CTITLE, textbuffer);
+      printtext(x0 + 2, 35, mcol, m);
+      if ((hasview) && (isplaying()) && (pv.note[c] < 96) && (pv.env[c] >= 4))
+        sprintf(textbuffer, "%s %02X", notename[pv.note[c]], pv.instr[c]);
+      else
+        sprintf(textbuffer, "--- --");
+      printblank(x0, 36, 14);
+      printtext(x0 + 2, 36, chn[c].mute ? CMUTE : CNORMAL, textbuffer);
     }
   }
 }

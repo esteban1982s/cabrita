@@ -28,6 +28,7 @@ typedef struct
 void sid_init(int speed, unsigned m, unsigned ntsc, unsigned interpolate, unsigned customclockrate, unsigned usefp);
 int sid_fillbuffer(short *ptr, int samples,  unsigned int adparam);
 unsigned char sid_getorder(unsigned char index, unsigned int adparam);
+int sid_envlevel(int v);   // Cabrita: 0-255, for the meters
 // Cabrita: use the alternative SID write order (gate before AD/SR, altplayer.s) also with
 // the normal hard restart. Avoids the "ADSR bug" with attack-0 instruments. On by default;
 // CABRITA_ORDEN_CLASICO=1 restores the original GoatTracker behaviour.

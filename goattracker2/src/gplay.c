@@ -1,3 +1,5 @@
+// Cabrita: archivo modificado por Esteban Sebastiani (diciembre de 2026) a partir de
+// GoatTracker 2.76 "Silver Fork". Lista de cambios en CAMBIOS.md. Licencia GPL v2 o posterior.
 //
 // GOATTRACKER v2 playroutine
 //
@@ -44,6 +46,7 @@ unsigned char filtertime = 0;
 unsigned char filterptr = 0;
 unsigned char funktable[2];
 unsigned char masterfader = 0x0f;
+static int findecancion = 0;   // Cabrita: el freno lo pidió el final de la canción, no el usuario
 int psnum = 0;
 int songinit = 0;
 int lastsonginit = 0;
@@ -173,7 +176,10 @@ void playroutine(void)
   {
     lastsonginit = songinit;
 
-    filterctrl = 0;
+    // Cabrita: al frenar solo porque la canción terminó, el ruteo del filtro queda
+    // como estaba; cambiarlo en silencio mueve la continua del 6581 y suena un chasquido.
+    if (!((songinit == PLAY_STOP) && findecancion)) filterctrl = 0;
+    findecancion = 0;
     filterptr = 0;
 
     resettime();
@@ -952,6 +958,25 @@ void playroutine(void)
   if (songinit != PLAY_STOPPED) incrementtime();
 }
 
+// Cabrita: el canal termina en un patrón de silencio que se repite solo
+// (el RST apunta a la última entrada y ese patrón no tiene notas ni comandos).
+static int finalsilencioso(int c)
+{
+  int len = songlen[psnum][c];
+  int p, r;
+  if (len < 1) return 0;
+  if (songorder[psnum][c][len+1] != len-1) return 0;
+  p = songorder[psnum][c][len-1];
+  if (p >= MAX_PATT) return 0;
+  for (r = 0; r < pattlen[p]; r++)
+  {
+    unsigned char n = pattern[p][r*4];
+    if ((n != REST) && (n != KEYOFF)) return 0;
+    if (pattern[p][r*4+2]) return 0;
+  }
+  return 1;
+}
+
 void sequencer(int c, CHN *cptr)
 {
   if ((songinit != PLAY_STOPPED) && (cptr->pattptr == 0x7fffffff))
@@ -961,6 +986,17 @@ void sequencer(int c, CHN *cptr)
     // Song loop
     if (songorder[psnum][c][cptr->songptr] == LOOPSONG)
     {
+      // Cabrita: si los tres canales ya están en su silencio final, la canción
+      // terminó: frenar en lugar de repetir el silencio para siempre.
+      int d, fin = 1;
+      for (d = 0; d < MAX_CHN; d++)
+        if (!finalsilencioso(d) || (chn[d].songptr < songlen[psnum][d])) fin = 0;
+      if (fin)
+      {
+        findecancion = 1;
+        stopsong();
+        goto SEQDONE;
+      }
       cptr->songptr = songorder[psnum][c][cptr->songptr+1];
       if (cptr->songptr >= songlen[psnum][c])
       {

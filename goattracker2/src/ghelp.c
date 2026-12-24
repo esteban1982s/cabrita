@@ -82,10 +82,14 @@ static int helpbox(int x, int w, int row, const char *title, char **lines, int k
   int r = row + 1, n = 0;
   char tmp[160];
   printtext(x + 1, row, HELP_HEADER, title);
+  if (skin_active) r++;   // Cabrita: a real empty row under the title (it scrolls with the text)
   while (lines[n])
   {
     const char *l = lines[n];
-    int k = keymode ? helpkeylen(l, keymode) : 0;
+    int k;
+    // Cabrita: no blank separator lines inside a section (all sections look the same)
+    { const char *q = l; while (*q == ' ') q++; if (!*q) { n++; continue; } }
+    k = keymode ? helpkeylen(l, keymode) : 0;
     if (k > 0 && k < (int)sizeof tmp)
     {
       memcpy(tmp, l, k); tmp[k] = 0;
@@ -353,10 +357,10 @@ void onlinehelp(int standalone,int context)
     "F5  Ir al editor de patrones",
     "F6  Ir al orden de patrones",
     "F7  Ir a instrumento / tablas",
-    "F8  Ir a los datos del tema",
+    "F8  Ir a los datos del proyecto",
     "F9  Exportar PRG, SID, etc.",
-    "F10 Abrir tema / instrumento",
-    "F11 Guardar tema / instrumento",
+    "F10 Abrir proyecto / instrumento",
+    "F11 Guardar proyecto / instrumento",
     "F12 Esta pantalla",
     "SHIFT+F1-F3 Tocar sin seguir la música",
     "SHIFT+F4 Silenciar el canal actual",
@@ -364,7 +368,7 @@ void onlinehelp(int standalone,int context)
     "SHIFT+F7 Cambiar ADSR del hard restart",
     "SHIFT+F8 Cambiar SID 6581 / 8580",
     "SHIFT+F9 Interpolación de reSID",
-    "SHIFT+F10 Combinar con otro tema",
+    "SHIFT+F10 Combinar con otro proyecto",
     "SHIFT+, . Mover el inicio y tocar",
     "TAB Pasar al siguiente modo de edición",
     "INS Insertar fila (en la marca de fin",
@@ -577,6 +581,8 @@ void onlinehelp(int standalone,int context)
 #define HL(en, es) (sp ? (es) : (en))
 
   int hview = -1;
+  skin_sethelp(1);   // Cabrita: the toolbar help button now closes the help
+  if (getenv("CABRITA_AYUDA_DESDE")) hview = atoi(getenv("CABRITA_AYUDA_DESDE"));   // for testing: start scrolled
 
   int lastrow=0;
 
@@ -590,12 +596,12 @@ void onlinehelp(int standalone,int context)
     {
       // Cabrita: each section in its own box; keys in the accent color
       int lrow = hview + 3, rrow = hview + 3;
-      char *namehelp[] = { HL("Use cursor UP/DOWN to change rows", "Flechas ARRIBA/ABAJO para cambiar de fila"), NULL };
+      char *namehelp[] = { HL("Use cursor UP/DOWN to change rows", "Flechas ARRIBA/ABAJO: cambiar de fila"), NULL };
       if (!context)
       {
         lrow = helpbox(0, 41, lrow, HL("GENERAL KEYS", "TECLAS GENERALES"), k_gen, 1);
         lrow = helpbox(0, 41, lrow, HL("SONG EDIT MODE", "ORDEN DE PATRONES"), k_song, 1);
-        lrow = helpbox(0, 41, lrow, HL("SONGNAME EDIT MODE", "DATOS DEL TEMA"), namehelp, 0);
+        lrow = helpbox(0, 41, lrow, HL("SONGNAME EDIT MODE", "DATOS DEL PROYECTO"), namehelp, 0);
         rrow = helpbox(41, 59, rrow, HL("PATTERN EDIT MODE", "EDITOR DE PATRONES"), k_patt, 1);
         rrow = helpbox(41, 59, rrow, HL("INSTRUMENT/TABLE EDIT MODE", "INSTRUMENTO Y TABLAS"), k_inst, 1);
         rrow = helpbox(41, 59, rrow, HL("MAC KEYS", "TECLAS DE MAC"), k_mac, 1);
@@ -621,7 +627,7 @@ void onlinehelp(int standalone,int context)
           left = helpbox(0, 100, left, HL("INSTRUMENT PARAMETERS", "PARÁMETROS DEL INSTRUMENTO"), k_parm, 3);
           break;
           case EDIT_NAMES:
-          left = helpbox(0, 100, left, HL("SONGNAME EDIT MODE", "DATOS DEL TEMA"), namehelp, 0);
+          left = helpbox(0, 100, left, HL("SONGNAME EDIT MODE", "DATOS DEL PROYECTO"), namehelp, 0);
           break;
           case EDIT_TABLES:
           left = helpbox(0, 100, left, HL("INSTRUMENT/TABLE EDIT MODE", "INSTRUMENTO Y TABLAS"), k_inst, 1);
@@ -636,7 +642,8 @@ void onlinehelp(int standalone,int context)
     if(!lastrow) lastrow=left;
 
     printblank(0, 0, MAX_COLUMNS);
-    sprintf(textbuffer, HL("%s Online Help", "%s - Ayuda"), programname);
+    if (skin_active) sprintf(textbuffer, "%s", HL("Help", "Ayuda"));   // Cabrita: the app name is in the menu bar
+    else sprintf(textbuffer, HL("%s Online Help", "%s - Ayuda"), programname);
     printtext(0, 0, HELP_HEADER, textbuffer);
     if(standalone) {
       printtext(55, 0, HELP_HEADER, HL("Arrows/PgUp/PgDn/Home/End scroll, ESC exits", "Flechas/RePág/AvPág/Inicio/Fin: mover · ESC: salir"));
@@ -646,7 +653,13 @@ void onlinehelp(int standalone,int context)
     printbg(0, 0, 1, MAX_COLUMNS);
 
     fliptoscreen();
-    waitkeymousenoupdate();
+    {
+      // for testing: CABRITA_AYUDA_PASOS=n presses the down arrow n times, one frame each
+      static int pasos = -1;
+      if (pasos < 0) pasos = getenv("CABRITA_AYUDA_PASOS") ? atoi(getenv("CABRITA_AYUDA_PASOS")) : 0;
+      if (pasos > 0) { pasos--; key = 0; rawkey = KEY_DOWN; mouseb = 0; }
+      else waitkeymousenoupdate();
+    }
 
 
     if (win_quitted)
@@ -680,7 +693,7 @@ void onlinehelp(int standalone,int context)
       break;
 
       case KEY_END:
-      hview = -(lastrow-MAX_ROWS+1);
+      hview = -(lastrow-MAX_ROWS+1+skin_extrarows());
       break;
 
       case KEY_F12:
@@ -695,6 +708,10 @@ void onlinehelp(int standalone,int context)
       break;
 
       default:
+      // Cabrita: modifier keys and Command shortcuts (a screenshot with Cmd+Shift+4, the
+      // menus) do not close the help; any other key does
+      if ((rawkey == SDLK_LMETA) || (rawkey == SDLK_RMETA) || (rawkey == SDLK_LSUPER) || (rawkey == SDLK_RSUPER) ||
+          (rawkey == SDLK_LALT) || (rawkey == SDLK_RALT) || (rawkey == SDLK_CAPSLOCK) || (metapressed)) break;
       if (rawkey && !standalone) goto EXITHELP;
 
       break;
@@ -704,10 +721,11 @@ void onlinehelp(int standalone,int context)
     if ((mouseb) && (mousey == MAX_ROWS-1)) hview--;
 
     if (hview > -1) hview = -1;
-    if (hview < -(lastrow-MAX_ROWS+1)) hview = -(lastrow-MAX_ROWS+1);
+    if (hview < -(lastrow-MAX_ROWS+1+skin_extrarows())) hview = -(lastrow-MAX_ROWS+1+skin_extrarows());
     if ((mouseb) && (!prevmouseb) && (!mousey)) break;
   }
   EXITHELP: ;
+  skin_sethelp(0);
   if(!standalone) {
     printmainscreen();
     key = 0;

@@ -9,14 +9,14 @@ nativo para Mac con Apple Silicon. Está basado en **GoatTracker 2.76 «Silver F
 ## Qué agrega Cabrita
 
 - Interfaz nueva para macOS: pantalla Retina, cinco temas de color, menús nativos,
-  ventanas de Preferencias, Ajustes del tema y Acerca de; castellano o inglés según
+  ventanas de Preferencias, Ajustes del proyecto y Acerca de; castellano o inglés según
   el idioma del sistema.
-- Ajustes guardados dentro de cada tema (.sng): reloj PAL/NTSC, chip 6581/8580,
+- Ajustes guardados dentro de cada proyecto (.sng): reloj PAL/NTSC, chip 6581/8580,
   afinación del la4, velocidad, hard restart y tempo.
 - Tempos naturales de la Commodore (cuadros enteros por fila, o dos alternados) y,
   si se pide, tempo libre exacto con el temporizador CIA.
 - Afinación correcta en NTSC y orden de escritura del SID sin «ADSR bug».
-- Importar MIDI, Verificar tema (CPU, ataques demorados, notas fuera de rango,
+- Importar MIDI, Verificar proyecto (CPU, ataques demorados, notas fuera de rango,
   duración) y Exportar WAV con el reproductor 6502 real: suena igual que el .sid.
 - Abrir con doble clic desde el Finder, arrastrar archivos, Abrir reciente.
 - Teclado en castellano (ñ y º), botones de reproducción y edición con el mouse.

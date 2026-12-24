@@ -47,7 +47,7 @@ echo "== Copiando"
 # El editor es el ejecutable principal (Contents/MacOS/Cabrita); goattrk2 queda como enlace
 paso "editor (Cabrita)"        cp "$BIN" "$MAC/Cabrita"
 paso "enlace goattrk2"         ln -sf Cabrita "$MAC/goattrk2"
-# Verificar tema y Exportar WAV: exportador y reproductor 6502 real, junto al editor
+# Verificar proyecto y Exportar WAV: exportador y reproductor 6502 real, junto al editor
 paso "exportador gt2reloc"     cp "$BASE/goattracker2/linux/gt2reloc" "$MAC/gt2reloc"
 paso "medidor cabrita-sid"     cp "$BASE/goattracker2/linux/cabrita-sid" "$MAC/cabrita-sid"
 paso "libSDL-1.2.0.dylib"      cp -L "$SDL12" "$FW/libSDL-1.2.0.dylib"
@@ -102,7 +102,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
-			<key>CFBundleTypeName</key>	<string>Tema de Cabrita</string>
+			<key>CFBundleTypeName</key>	<string>Proyecto de Cabrita</string>
 			<key>CFBundleTypeRole</key>	<string>Editor</string>
 			<key>LSHandlerRank</key>	<string>Owner</string>
 			<key>LSItemContentTypes</key>	<array><string>ar.esteban.cabrita.sng</string></array>
@@ -118,7 +118,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
 	<array>
 		<dict>
 			<key>UTTypeIdentifier</key>	<string>ar.esteban.cabrita.sng</string>
-			<key>UTTypeDescription</key>	<string>Tema de Cabrita / GoatTracker</string>
+			<key>UTTypeDescription</key>	<string>Proyecto de Cabrita / GoatTracker</string>
 			<key>UTTypeConformsTo</key>	<array><string>public.data</string></array>
 			<key>UTTypeTagSpecification</key>	<dict><key>public.filename-extension</key><array><string>sng</string></array></dict>
 		</dict>

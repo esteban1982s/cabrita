@@ -28,6 +28,11 @@
 
 int skin_active = 0;
 static void hooksdl3(void);
+extern int skin_inhelp;
+static float wheel_acc = 0;   // mouse wheel / trackpad, lines to scroll
+static void painttoolbar(CGContextRef ctx, int H);
+static int tb_dirty = 1;
+static int skin_lastpaintmain = -1;
 static void filltempos(void);
 static NSString *num(double v, int dec);
 extern char songfilename[];
@@ -44,6 +49,7 @@ static NSMutableArray<GImpTrack *> *imp_tracks;
 static int es(void);   // 1 = Spanish (Rioplatense), 0 = English; follows the system language
 int skin_mainscreen = 0;
 int skin_surfw = 0, skin_surfh = 0, skin_offx = 0, skin_offy = 0;
+
 
 // ------------------------------------------------------------------ themes
 
@@ -107,14 +113,116 @@ static int zoom = 1;
 static int scale = 2;                 // backing pixels per point
 static int cw = 18, chh = 32;         // cell size in pixels
 static int cols = 100, rows = 37;
+static CGFloat glyphsize = 14;     // font size of the grid (the toolbar uses the same)
+static CGFloat glyphbase = 4;      // baseline of the glyphs in a cell, from the bottom
+// Air between blocks: the editor still thinks in its 100 x 37 grid, but on the main screen
+// the renderer inserts gaps (between the channels, under the status row, above the bottom
+// bar); the mouse uses the same mapping backwards.
+static int gapx = 0, gapy1 = 0, gapy2 = 0, tb_h = 0;
+static int boxgaps(float x);
+static float gapbefore(float x, float y)
+{
+  if (!skin_mainscreen) return gapx + ((y >= 0.5f) ? boxgaps(x) * gapx : 0);   // other screens: air between side-by-side boxes (not in the status row)
+  if (y < 1)
+  {
+    // status row: the chips after the title, with one empty column between chips
+    static const float chipstart[] = { 53, 56, 59, 64, 69, 77, 82, 86 };
+    if (x < 49.5f) return 0;
+    int n = 0;
+    for (int i = 0; i < 8; i++) if (x >= chipstart[i] - 0.5f) n++;   // the chip background starts half a column before its text
+    return (2 + n) * gapx;
+  }
+  if (y >= 35) return (x >= 19.5f) ? 2 * gapx : 0;          // bottom bar: middle and right
+  return ((x >= 16) ? gapx : 0) + ((x >= 31) ? gapx : 0);   // between the three channels
+}
+static float colpx(float x, float y) { return skin_offx + x * cw + gapbefore(x, y); }
+// Rows: the left side (channels) and the right side (order list, instrument, tables) get
+// air under their panel titles (rows 2; 2, 7 and 14); the left side gets the same amount at
+// its foot so both columns end at the same height.
+// Panels declared by the current screen (cells; kind: 0 panel, 1 full-width bar, 2 panel with title strip)
+typedef struct { float x0, y0, x1, y1; int kind; } PANEL;
+#define MAXPANELS 64
+static PANEL cur[MAXPANELS], drawn[MAXPANELS];
+static unsigned char beatrow[3][40];      // pattern rows on the beat, per channel (bands)
+static int ncur = 0, ndrawn = -1;
+// other screens: a gap column before every box that starts in the middle of the screen
+// (boxes side by side, like the two columns of the help, never touch)
+static int boxgaps(float x)
+{
+  int b[16], nb = 0, n = 0;
+  for (int i = 0; i < ncur && nb < 16; i++)
+  {
+    if (cur[i].kind != 0 && cur[i].kind != 2) continue;
+    int c = (int)ceilf(cur[i].x0);
+    if (c < 2) continue;
+    int dup = 0;
+    for (int k = 0; k < nb; k++) if (b[k] == c) dup = 1;
+    if (!dup) b[nb++] = c;
+  }
+  for (int k = 0; k < nb; k++) if (x >= b[k]) n++;
+  return n;
+}
+static int gapt = 0, gapn = 0;   // air under panel titles: main screen, other screens
+static int gaps0 = 0, gaps1 = 0;   // air above and below the status row (row 0)
+static int sideof(float x) { return x >= 47.5f; }
+static float rowpxs(float y, int right)
+{
+  float o = skin_offy + gaps0 + y * chh + ((y >= 1) ? gapy1 + gaps1 : 0);
+  if (y >= 35) return o + gapy2 + 3 * gapt;
+  if (y >= 3) o += gapt;
+  if (right) { if (y >= 8) o += gapt; if (y >= 15) o += gapt; }
+  else if (y >= 34) o += 2 * gapt;
+  return o;
+}
+// Any screen: the main screen uses its fixed layout; the others (help, export, messages)
+// get the same treatment from their own boxes: the status row in its band, and air under
+// the title of every box, counted per column (only the boxes above that cover column x).
+static float rowpxx(float x, float y)
+{
+  if (skin_mainscreen) return rowpxs(y, sideof(x));
+  // the status row stays where it is; one empty row separates it from the content
+  // (anything below the middle of the status row belongs to the content: a box whose title is
+  // on row 1 starts at row 0.7 and must keep its top edge and rounded corners)
+  float o = skin_offy + y * chh + ((y >= 0.5f) ? chh : 0);
+  if (y < 0.5f || skin_inhelp) return o;       // the help has real empty rows under its titles
+  for (int i = 0; i < ncur; i++)
+  {
+    PANEL *p = &cur[i];
+    if (p->kind != 2 || x < p->x0 || x > p->x1) continue;
+    if (y >= floorf(p->y0 + 0.5f) + 1) o += gapn;
+  }
+  return o;
+}
+static float rowpx(float y) { return rowpxx(0, y); }
+static float rowmin(int y, float *maxv)
+{
+  float mn = 1e9, mx = -1e9;
+  for (int x = 0; x <= cols; x += 4) { float v = rowpxx(x + 0.5f, y); if (v < mn) mn = v; if (v > mx) mx = v; }
+  if (skin_mainscreen) { float a = rowpxs(y, 0), b = rowpxs(y, 1); mn = a < b ? a : b; mx = a > b ? a : b; }
+  if (maxv) *maxv = mx;
+  return mn;
+}
+int skin_rowpx(int y) { return (int)rowmin(y, NULL); }
+int skin_rowh(int y) { float mx; float mn = rowmin(y, &mx); return (int)(mx - mn) + chh; }
+void skin_cellat(int px, int py, int *cx, int *cy)
+{
+  int y = 0, x = 0;
+  if (skin_mainscreen)
+  {
+    int side = px >= colpx(47.5f, 3);
+    for (int r = rows - 1; r >= 0; r--) if (py >= rowpxs(r, side)) { y = r; break; }
+    for (int c = cols - 1; c >= 0; c--) if (px >= colpx(c, y)) { x = c; break; }
+  }
+  else
+  {
+    for (int c = cols - 1; c >= 0; c--) if (px >= colpx(c, 5)) { x = c; break; }
+    for (int r = rows - 1; r >= 0; r--) if (py >= rowpxx(x + 0.5f, r)) { y = r; break; }
+  }
+  *cx = x; *cy = y;
+}
 static unsigned char *atlas = NULL;   // 256 glyph coverage maps, cw*chh each
 static Uint32 *layer = NULL;          // background: window color, bars and the screen's panels
 
-// Panels declared by the current screen (cells; kind: 0 panel, 1 full-width bar, 2 panel with title strip)
-typedef struct { float x0, y0, x1, y1; int kind; } PANEL;
-#define MAXPANELS 48
-static PANEL cur[MAXPANELS], drawn[MAXPANELS];
-static int ncur = 0, ndrawn = -1;
 static int layerw = 0, layerh = 0;
 static const unsigned char *chargendata = NULL;
 static SDL_PixelFormat fmt;
@@ -129,6 +237,9 @@ static NSString *cfgpath(void)
 static void loadcfg(void)
 {
   NSString *s = [NSString stringWithContentsOfFile:cfgpath() encoding:NSUTF8StringEncoding error:nil];
+  // For testing: CABRITA_TEMA=n shows theme n without touching the saved settings
+  const char *tt = getenv("CABRITA_TEMA");
+  if (tt && *tt) { int v = atoi(tt); if (v >= 0 && v < NTHEMES) theme = v; return; }
   if (!s) return;
   for (NSString *line in [s componentsSeparatedByString:@"\n"])
   {
@@ -176,9 +287,19 @@ int skin_prepare(int *cellw, int *cellh)
     // Margin so the rounded corners of the macOS window do not bite into the text.
     // Surface width must be a multiple of 16 (bme_gfx rounds it down).
     skin_offx = (int)lroundf(cw * 0.9f);
-    skin_offy = (int)lroundf(chh * 0.35f);
-    skin_surfw = ((cols * cw + 2 * skin_offx) + 15) & ~15;
-    skin_surfh = rows * chh + 2 * skin_offy;
+    gapx = cw;
+    // A strict reticle: every text cell sits on the same grid of rows and columns; the air
+    // between blocks is made of whole empty rows and columns. Only backgrounds (bands,
+    // boxes, buttons) are drawn at in-between positions.
+    gapy1 = gapy2 = gaps0 = gaps1 = 0;
+    gapt = chh;                                             // one empty row under each panel title
+    gapn = chh;                                             // the same on the other screens
+    tb_h = 2 * chh;                                         // toolbar text on row -2, row -1 empty
+    int m = (int)lroundf(chh * 0.35f);
+    m = (int)lroundf(chh * 0.5f);
+    skin_offy = m + tb_h;                                   // row 0 (the status row)
+    skin_surfw = ((cols * cw + 3 * cw + 2 * skin_offx) + 15) & ~15;   // two gap columns + one inner margin column
+    skin_surfh = rows * chh + skin_offy + m + 3 * gapt;
 
     *cellw = cw;
     *cellh = chh;
@@ -222,16 +343,28 @@ static void buildatlas(void)
   CGFloat bysize = (chh * 0.98) / (hgt100 / 100.0);
   if (bysize < size) size = bysize;
   CTFontRef font = makefont(size);
+  glyphsize = size;
   CGFloat asc = CTFontGetAscent(font), desc = CTFontGetDescent(font);
   CGFloat adv = advanceof(font);
   CGFloat baseline = floor((chh - (asc + desc)) / 2.0 + desc);
+  glyphbase = baseline;
 
   CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
   for (int c = 0; c < 256; c++)
   {
     unsigned char *dst = atlas + c * cw * chh;
     if (c == 32) continue;
-    if (c >= 0x80 && c <= 0x83)
+    if (c >= 0x84 && c <= 0x8c)
+    {
+      // meter segments: 0x84 empty ... 0x8c full (eighths of a cell, left to right). The rest
+      // of the cell is the faint track, so a meter is made of characters only: anything
+      // printed over it (a question in the bottom bar) replaces it completely.
+      int k = c - 0x84;
+      int h = (int)lround(chh * 0.30), y0 = (chh - h) / 2, w = (int)lround(cw * k / 8.0);
+      for (int y = y0; y < y0 + h; y++)
+        for (int x = 0; x < cw; x++) dst[y * cw + x] = (x < w) ? 255 : 56;
+    }
+    else if (c >= 0x80 && c <= 0x83)
     {
       // transport icons, drawn as vectors: 0x80 play, 0x81 stop, 0x82 from start, 0x83 pattern
       CGContextRef ctx = CGBitmapContextCreate(NULL, cw, chh, 8, cw, gray, (CGBitmapInfo)kCGImageAlphaNone);
@@ -303,6 +436,7 @@ static void buildatlas(void)
 
 static Uint32 maprgb(RGB c) { return SDL_MapRGB(&fmt, c.r, c.g, c.b); }
 
+static int paint_y0 = 0, paint_y1 = 1 << 30;   // rows of the layer to convert (top-left pixels)
 static void paintlayer(void)
 {
   const THEME *t = &themes[theme];
@@ -315,14 +449,51 @@ static void paintlayer(void)
   CGContextFillRect(ctx, CGRectMake(0, 0, W, H));
 
   // rectangles in cell units (x0, y0, x1, y1), y from the top
-  #define CELLRECT(x0, y0, x1, y1) CGRectMake(skin_offx + (x0) * cw, H - skin_offy - (y1) * chh, ((x1) - (x0)) * cw, ((y1) - (y0)) * chh)
+  // (a box scrolled above the top still belongs to the content area, not to the status row)
+  #define PROW(y) ((!skin_mainscreen && (y) < 0.5f) ? 1.0f : (y))
+  #define CELLRECT(x0, y0, x1, y1) CGRectMake(colpx((x0), PROW(y0)), H - rowpxx(((x0) + (x1)) / 2, (y1)), colpx((x1), PROW(y0)) - colpx((x0), PROW(y0)), \
+                                              rowpxx(((x0) + (x1)) / 2, (y1)) - rowpxx(((x0) + (x1)) / 2, (y0)))
   FILL(t->bar);
-  CGContextFillRect(ctx, CGRectMake(0, H - skin_offy - chh, W, skin_offy + chh));   // top status bar, always
+  {
+    float bandend = rowpx(0) + chh * 1.4f;                 // the status row centered in its band
+    CGContextFillRect(ctx, CGRectMake(0, H - bandend, W, bandend));   // toolbar and status row, always
+  }
+  painttoolbar(ctx, H);
 
   float rad = 0.45f * chh;
+  #define MIX(P, Q, K) ((RGB){ (unsigned char)((P).r * (1 - (K)) + (Q).r * (K)), \
+                               (unsigned char)((P).g * (1 - (K)) + (Q).g * (K)), \
+                               (unsigned char)((P).b * (1 - (K)) + (Q).b * (K)) })
+  #define STROKE(c) CGContextSetRGBStrokeColor(ctx, (c).r / 255.0, (c).g / 255.0, (c).b / 255.0, 1)
+  CGFloat hair = (scale == 2) ? 1.0 : 1.0;     // one backing pixel: a hairline, as in macOS
+  // other screens (help, export) scroll: their boxes never cover the toolbar and status row
+  CGContextSaveGState(ctx);
+  if (!skin_mainscreen) CGContextClipToRect(ctx, CGRectMake(0, 0, W, H - (rowpx(0) + chh * 1.4f)));
   for (int i = 0; i < ncur; i++)
   {
     PANEL *p = &cur[i];
+    if (p->kind == 8 || p->kind == 9)
+    {
+      // 8: the cursor row across the three channels; 9: the track of a channel meter
+      CGRect r = CELLRECT(p->x0, p->y0, p->x1, p->y1);
+      CGFloat cr = (p->kind == 9) ? r.size.height / 2 : 0.22 * chh;
+      RGB f = (p->kind == 8) ? MIX(t->panel, t->accent, 0.16f) : MIX(t->bar, t->text, 0.10f);
+      CGPathRef cp = CGPathCreateWithRoundedRect(r, cr, cr, NULL);
+      FILL(f); CGContextAddPath(ctx, cp); CGContextFillPath(ctx);
+      CGPathRelease(cp);
+      continue;
+    }
+    if (p->kind == 5 || p->kind == 6)
+    {
+      // status chip in the top bar: 5 = on (tinted with the accent), 6 = neutral
+      CGRect r = CGRectInset(CELLRECT(p->x0, p->y0, p->x1, p->y1), -0.6 * cw, 0);   // room around the letters
+      CGFloat cr = r.size.height / 2;
+      RGB f = (p->kind == 5) ? MIX(t->bar, t->accent, 0.30f) : MIX(t->bar, t->text, 0.11f);
+      CGPathRef cp = CGPathCreateWithRoundedRect(r, cr, cr, NULL);
+      FILL(f); CGContextAddPath(ctx, cp); CGContextFillPath(ctx);
+      CGPathRelease(cp);
+      continue;
+    }
     if (p->kind == 1)
     {
       // full-width bar; touching the bottom row it runs to the window edge
@@ -333,15 +504,15 @@ static void paintlayer(void)
       continue;
     }
     CGRect r = CELLRECT(p->x0, p->y0, p->x1, p->y1);
-    if (p->kind == 3 || p->kind == 4)
+    if (p->kind == 3 || p->kind == 4 || p->kind == 7)
     {
-      // transport button; 4 = lit (the song is playing)
-      float k = (p->kind == 4) ? 0.42f : 0.16f, br = 0.32f * chh;
-      RGB b = { (unsigned char)(t->panel.r * (1 - k) + t->accent.r * k),
-                (unsigned char)(t->panel.g * (1 - k) + t->accent.g * k),
-                (unsigned char)(t->panel.b * (1 - k) + t->accent.b * k) };
-      CGPathRef bp = CGPathCreateWithRoundedRect(r, br, br, NULL);
+      // transport button: 3 normal, 7 under the mouse, 4 lit (what is playing)
+      float k = (p->kind == 4) ? 0.45f : (p->kind == 7) ? 0.26f : 0.12f, br = 0.5f * chh;
+      RGB b = MIX(t->panel, t->accent, k);
+      CGPathRef bp = CGPathCreateWithRoundedRect(CGRectInset(r, hair / 2, hair / 2), br, br, NULL);
       FILL(b); CGContextAddPath(ctx, bp); CGContextFillPath(ctx);
+      RGB edge = MIX(b, t->text, (p->kind == 4) ? 0.22f : 0.10f);
+      STROKE(edge); CGContextSetLineWidth(ctx, hair); CGContextAddPath(ctx, bp); CGContextStrokePath(ctx);
       CGPathRelease(bp);
       continue;
     }
@@ -356,23 +527,48 @@ static void paintlayer(void)
                     (unsigned char)(t->panel.g * 0.78 + t->accent.g * 0.22),
                     (unsigned char)(t->panel.b * 0.78 + t->accent.b * 0.22) };
       FILL(strip);
+      // the title row centered in its strip (as much space below as above), then air
       float titlerow = floorf(p->y0 + 0.5f);          // the text row of the title
-      CGContextFillRect(ctx, CELLRECT(p->x0, p->y0, p->x1, titlerow + 0.9f));   // ends before the first content row
+      float xc = (p->x0 + p->x1) / 2;
+      float top = rowpxx(xc, p->y0), tr = rowpxx(xc, titlerow);
+      float air = rowpxx(xc, titlerow + 1) - (tr + chh);          // space between the title and the content
+      float pad = tr - top;                                         // space above the title
+      if (pad > air - chh * 0.2f) pad = air - chh * 0.2f;           // always leave air before the content
+      if (pad < 0) pad = 0;
+      float bot = tr + chh + pad;
+      CGRect sr = CGRectMake(r.origin.x, H - bot, r.size.width, bot - top);
+      CGContextFillRect(ctx, sr);
+      // a hairline under the title strip
+      RGB sep = MIX(t->panel, t->text, 0.10f);
+      FILL(sep);
+      CGContextFillRect(ctx, CGRectMake(r.origin.x, H - bot, r.size.width, hair));
       CGContextRestoreGState(ctx);
+    }
+    // hairline edge, like macOS panels
+    {
+      RGB edge = MIX(t->panel, t->text, 0.09f);
+      CGPathRef ep = CGPathCreateWithRoundedRect(CGRectInset(r, hair / 2, hair / 2), rad, rad, NULL);
+      STROKE(edge); CGContextSetLineWidth(ctx, hair); CGContextAddPath(ctx, ep); CGContextStrokePath(ctx);
+      CGPathRelease(ep);
     }
     CGPathRelease(path);
   }
+  CGContextRestoreGState(ctx);
   #undef CELLRECT
   #undef FILL
+  #undef STROKE
 
   unsigned char *px = CGBitmapContextGetData(ctx);
   size_t bpr = CGBitmapContextGetBytesPerRow(ctx);
-  for (int y = 0; y < H; y++)
-    for (int x = 0; x < W; x++)
-    {
-      unsigned char *q = px + y * bpr + x * 4;            // row 0 of the bitmap = top
-      layer[y * W + x] = SDL_MapRGB(&fmt, q[0], q[1], q[2]);
-    }
+  int ya = paint_y0 < 0 ? 0 : paint_y0, yb = paint_y1 > H ? H : paint_y1;
+  for (int y = ya; y < yb; y++)
+  {
+    const unsigned char *q = px + y * bpr;               // row 0 of the bitmap = top
+    Uint32 *d = layer + y * W;
+    for (int x = 0; x < W; x++, q += 4)
+      d[x] = ((Uint32)q[0] >> fmt.Rloss << fmt.Rshift) | ((Uint32)q[1] >> fmt.Gloss << fmt.Gshift) |
+             ((Uint32)q[2] >> fmt.Bloss << fmt.Bshift) | fmt.Amask;
+  }
   CGContextRelease(ctx);
   CGColorSpaceRelease(rgb);
 }
@@ -398,13 +594,26 @@ void skin_panel(float x0, float y0, float x1, float y1, int kind)
 // A box around a block of text: rows y0..y1 (inclusive), columns x0..x1 (inclusive).
 void skin_box(int x0, int y0, int x1, int y1, int titled)
 {
-  skin_panel(x0 - 0.55f, y0 - 0.3f, x1 + 1.55f, y1 + 1.3f, titled ? 2 : 0);
+  // one empty column inside each side edge (the text never touches the border)
+  skin_panel(x0 - 1.0f, y0 - 0.3f, x1 + 1.999f, y1 + 1.3f, titled ? 2 : 0);
 }
 
 int skin_commit(void)
 {
   if (!skin_active || !layer) return 0;
-  if (ncur == ndrawn && !memcmp(cur, drawn, ncur * sizeof(PANEL))) return 0;
+  int same = (ncur == ndrawn && !memcmp(cur, drawn, ncur * sizeof(PANEL)));
+  if (!tb_dirty && same) return 0;
+  tb_dirty = 0;
+  if (same && skin_lastpaintmain == skin_mainscreen)
+  {
+    // only the toolbar changed (a button lit or under the mouse): repaint just its band,
+    // the grid below is untouched
+    paint_y0 = 0; paint_y1 = skin_offy;
+    paintlayer();
+    paint_y0 = 0; paint_y1 = 1 << 30;
+    return 2;
+  }
+  skin_lastpaintmain = skin_mainscreen;
   paintlayer();
   memcpy(drawn, cur, sizeof cur); ndrawn = ncur;
   return 1;
@@ -488,6 +697,14 @@ void skin_drawcell(void *surface, int x, int y, unsigned v)
 
   int usefill = 0;
   RGB fill = t->bg;
+  if (skin_mainscreen && !t->classic && y >= 3 && y <= 33 && x >= 2 && x < 47 && (x - 2) % 15 < 13 && beatrow[(x - 2) / 15][y])
+  {
+    // a soft band on every beat row (the pattern highlight step), across the channel
+    fill = (RGB){ (unsigned char)(t->panel.r * 0.94 + t->text.r * 0.06),
+                  (unsigned char)(t->panel.g * 0.94 + t->text.g * 0.06),
+                  (unsigned char)(t->panel.b * 0.94 + t->text.b * 0.06) };
+    usefill = 1;
+  }
   if (band == 1) { fill = t->editband; usefill = 1; }
   if (band == 2) { fill = t->playband; usefill = 1; }
   if (bg && !(y == 0 && bg == 1))
@@ -499,7 +716,8 @@ void skin_drawcell(void *surface, int x, int y, unsigned v)
 
   const unsigned char *gl = atlas + ch * cw * chh;
   Uint32 fpix = SDL_MapRGB(&fmt, fill.r, fill.g, fill.b);
-  int px0 = skin_offx + x * cw, py0 = skin_offy + y * chh;
+  int px0 = (int)colpx(x, y), py0 = (int)rowpxx(x + 0.5f, y);
+  if (px0 < 0 || py0 < 0 || px0 + cw > s->w || py0 + chh > s->h) return;   // never wrap around the surface
   for (int yy = 0; yy < chh; yy++)
   {
     Uint32 *dst = (Uint32 *)((Uint8 *)s->pixels + (py0 + yy) * s->pitch) + px0;
@@ -603,9 +821,33 @@ static NSTextField *label(NSString *text, NSFont *font, NSColor *color, NSTextAl
 }
 
 // A window that wears the current theme: no visible title bar, theme background.
+// Cabrita's own windows: Escape closes them (also from a text field: Escape there would
+// otherwise start word completion and insert characters)
+@interface GSkinWindow : NSWindow <NSTextFieldDelegate>
+@end
+@implementation GSkinWindow
+- (void)cancelOperation:(id)sender { [self orderOut:nil]; }
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)tv doCommandBySelector:(SEL)sel
+{
+  if (sel == @selector(cancelOperation:) || sel == @selector(complete:)) { [self orderOut:nil]; return YES; }
+  return NO;
+}
+- (void)didAddSubviewTree:(NSView *)v
+{
+  if ([v isKindOfClass:[NSTextField class]] && [(NSTextField *)v isEditable] && ![(NSTextField *)v delegate])
+    [(NSTextField *)v setDelegate:self];
+  for (NSView *c in [v subviews]) [self didAddSubviewTree:c];
+}
+- (void)makeKeyAndOrderFront:(id)sender
+{
+  [self didAddSubviewTree:[self contentView]];   // the text fields of the window answer to Escape
+  [super makeKeyAndOrderFront:sender];
+}
+@end
+
 static NSWindow *themedwindow(CGFloat w, CGFloat h, NSString *title)
 {
-  NSWindow *win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, w, h)
+  NSWindow *win = [[GSkinWindow alloc] initWithContentRect:NSMakeRect(0, 0, w, h)
                     styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskFullSizeContentView
                     backing:NSBackingStoreBuffered defer:NO];
   [win setTitle:title];
@@ -790,15 +1032,15 @@ static GSkinMenuTarget *target = nil;
   if (had) origin = [songwin frame].origin;
   [songwin orderOut:nil];
   CGFloat W = 560, H = 556;
-  songwin = themedwindow(W, H, L(@"Ajustes del tema", @"Song Settings"));
+  songwin = themedwindow(W, H, L(@"Ajustes del proyecto", @"Project Settings"));
   NSView *v = [songwin contentView];
   SONGSETTINGS s; cabrita_getsettings(&s);
 
   NSImageView *icon = [NSImageView imageViewWithImage:[NSApp applicationIconImage]];
   [icon setFrame:NSMakeRect(28, H - 40 - 56, 56, 56)]; [v addSubview:icon];
-  NSTextField *ttl = label(L(@"Ajustes del tema", @"Song Settings"), rounded(24, NSFontWeightBold), ncol(t->title), NSTextAlignmentLeft);
+  NSTextField *ttl = label(L(@"Ajustes del proyecto", @"Project Settings"), rounded(24, NSFontWeightBold), ncol(t->title), NSTextAlignmentLeft);
   [ttl setFrame:NSMakeRect(96, H - 76, 360, 32)]; [v addSubview:ttl];
-  NSTextField *sub = label(L(@"Se guardan dentro del archivo .sng del tema.", @"They are saved inside the song's .sng file."),
+  NSTextField *sub = label(L(@"Se guardan dentro del archivo .sng del proyecto.", @"They are saved inside the project's .sng file."),
                            [NSFont systemFontOfSize:12], ncol(t->dim), NSTextAlignmentLeft);
   [sub setFrame:NSMakeRect(96, H - 98, 360, 18)]; [v addSubview:sub];
   GSkinBand *band = [[GSkinBand alloc] initWithFrame:NSMakeRect(28, H - 132, W - 56, 10)];
@@ -1015,6 +1257,8 @@ void skin_setup_menu(void)
     const char *abrir = getenv("CABRITA_ABRIR");
     if (abrir && !strcmp(abrir, "ayuda")) test_key = SDLK_F12;
     if (abrir && !strcmp(abrir, "exportar")) test_key = SDLK_F9;
+    if (abrir && !strcmp(abrir, "tocar")) test_key = SDLK_F1;
+    if (abrir && !strcmp(abrir, "salir")) test_key = SDLK_ESCAPE;
 
     // App menu: Preferences (Cmd+,)
     if ([main numberOfItems] > 0)
@@ -1051,7 +1295,7 @@ void skin_setup_menu(void)
     [t1 setSubmenu:mt]; [t2 setSubmenu:mz];
     struct { NSString *t; NSString *k; int key; } ve[] = {
       { L(@"Patrones", @"Patterns"), @"1", SDLK_F5 }, { L(@"Orden de patrones", @"Order list"), @"2", SDLK_F6 },
-      { L(@"Instrumento / Tablas", @"Instrument / Tables"), @"3", SDLK_F7 }, { L(@"Datos del tema", @"Song info"), @"4", SDLK_F8 } };
+      { L(@"Instrumento / Tablas", @"Instrument / Tables"), @"3", SDLK_F7 }, { L(@"Datos del proyecto", @"Project info"), @"4", SDLK_F8 } };
     for (int i = 0; i < 4; i++)
     {
       NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:ve[i].t action:@selector(sendKey:) keyEquivalent:ve[i].k];
@@ -1093,7 +1337,7 @@ void skin_setup_menu(void)
     [imi setTarget:target]; [arch insertItem:imi atIndex:2];
     {
       static GVerifTarget *vt; extern GVerifTarget *veriftarget_get(void); vt = veriftarget_get();
-      NSMenuItem *vi = [[NSMenuItem alloc] initWithTitle:L(@"Verificar tema…", @"Check Song…") action:@selector(verify:) keyEquivalent:@"e"];
+      NSMenuItem *vi = [[NSMenuItem alloc] initWithTitle:L(@"Verificar proyecto…", @"Check Project…") action:@selector(verify:) keyEquivalent:@"e"];
       [vi setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagOption]; [vi setTarget:vt];
       NSMenuItem *wi = [[NSMenuItem alloc] initWithTitle:L(@"Exportar WAV…", @"Export WAV…") action:@selector(wav:) keyEquivalent:@"e"];
       [wi setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagShift]; [wi setTarget:vt];
@@ -1101,7 +1345,7 @@ void skin_setup_menu(void)
       [arch insertItem:wi atIndex:ix + 1]; [arch insertItem:vi atIndex:ix + 1];
     }
     [arch addItem:[NSMenuItem separatorItem]];
-    NSMenuItem *ajt = [[NSMenuItem alloc] initWithTitle:L(@"Ajustes del tema…", @"Song Settings…") action:@selector(showSong:) keyEquivalent:@"i"];
+    NSMenuItem *ajt = [[NSMenuItem alloc] initWithTitle:L(@"Ajustes del proyecto…", @"Project Settings…") action:@selector(showSong:) keyEquivalent:@"i"];
     [ajt setTarget:target]; [arch addItem:ajt];
     NSMenu *ayuda = [[NSMenu alloc] initWithTitle:L(@"Ayuda", @"Help")];
     NSMenuItem *hi = [[NSMenuItem alloc] initWithTitle:L(@"Ayuda de Cabrita", @"Cabrita Help") action:@selector(sendKey:) keyEquivalent:@"?"];
@@ -1124,6 +1368,14 @@ int skin_poll(void)
 {
   int r = 0;
   if (test_key && --test_wait <= 0) { pend_key = test_key; pending |= 4; test_key = 0; }
+  // the wheel scrolls the help, one line per step (as the arrow keys)
+  if (!skin_inhelp) wheel_acc = 0;
+  else if (!(pending & 4) && (wheel_acc >= 1 || wheel_acc <= -1))
+  {
+    pend_key = (wheel_acc > 0) ? SDLK_UP : SDLK_DOWN;
+    wheel_acc += (wheel_acc > 0) ? -1 : 1;
+    pending |= 4;
+  }
   if (!skin_active || !pending) return 0;
   if ((pending & 1) && pend_theme >= 0 && pend_theme < NTHEMES && pend_theme != theme)
   {
@@ -1210,9 +1462,9 @@ int skin_fileselector(char *name, char *path, const char *filter, const char *ti
     if (type) [panel setAllowedContentTypes:@[type]];
     [panel setDirectoryURL:[NSURL fileURLWithPath:dir isDirectory:YES]];
     NSString *t = [[NSString stringWithUTF8String:title] uppercaseString], *msg = nil;
-    if ([t isEqualToString:@"LOAD SONG"]) msg = L(@"Abrir tema", @"Open song");
-    else if ([t isEqualToString:@"MERGE SONG"]) msg = L(@"Combinar con otro tema", @"Merge song");
-    else if ([t isEqualToString:@"SAVE SONG"]) msg = L(@"Guardar tema", @"Save song");
+    if ([t isEqualToString:@"LOAD SONG"]) msg = L(@"Abrir proyecto", @"Open project");
+    else if ([t isEqualToString:@"MERGE SONG"]) msg = L(@"Combinar con otro proyecto", @"Merge project");
+    else if ([t isEqualToString:@"SAVE SONG"]) msg = L(@"Guardar proyecto", @"Save project");
     else if ([t isEqualToString:@"LOAD INSTRUMENT"]) msg = L(@"Abrir instrumento", @"Open instrument");
     else if ([t isEqualToString:@"SAVE INSTRUMENT"]) msg = L(@"Guardar instrumento", @"Save instrument");
     else if ([t hasPrefix:@"SAVE MUSIC"]) msg = L(@"Exportar música y reproductor", @"Export music and player");
@@ -1261,6 +1513,10 @@ const char *TR(const char *english)
         @" PLAY | PLAYPOS | PLAYPATT | STOP | LOAD | SAVE | PACK/RL | HELP | CLEAR | QUIT |":
           @" TOCÁ | TOCÁ ACÁ| TOCÁ PATR| PARÁ | ABRÍ |GUARDÁ| EXPORTÁ | AYUDA| LIMPIÁ| SALÍ |",
         @"CHN %d PATT.%02X": @"CAN %d PATR.%02X",
+        @"CH %d PATT %02X": @"C%d PATRÓN %02X",
+        @"Untitled project": @"Proyecto sin nombre",
+        @"Packer/Relocator": @"Exportador",
+        @"Packer/Relocator - %s": @"Exportador - %s",
         @" PATT. END": @" FIN PATR.",
         @"CHN ORDERLIST (SUBTUNE %02X, POS %02X)": @"ORDEN DE PATRONES (SUBTEMA %02X, POS %02X)",
         @"INSTRUMENT NUM. %02X  %-16s": @"INSTRUMENTO N.º %02X  %-16s",
@@ -1293,10 +1549,10 @@ const char *TR(const char *english)
         @"Clear patterns (y/n)?": @"¿Borrar los patrones? (s/n)",
         @"Clear instruments (y/n)?": @"¿Borrar los instrumentos? (s/n)",
         @"Clear tables (y/n)?": @"¿Borrar las tablas? (s/n)",
-        @"Clear songname (y/n)?": @"¿Borrar los datos del tema? (s/n)",
+        @"Clear songname (y/n)?": @"¿Borrar los datos del proyecto? (s/n)",
         @"Pattern length:": @"Largo patrón: ",
         @"Sound init failed. Press any key to run without sound (notice that song timer won't start)":
-          @"No se pudo iniciar el sonido. Tocá una tecla para seguir sin sonido (el reloj del tema no va a andar)",
+          @"No se pudo iniciar el sonido. Tocá una tecla para seguir sin sonido (el reloj del proyecto no va a andar)",
         @"%s Packer/Relocator": @"%s - Exportador",
         @"%s Packer/Relocator - %s": @"%s - Exportador - %s",
         @"SELECT PLAYROUTINE OPTIONS: (CURSORS=MOVE/CHANGE, ENTER=ACCEPT, ESC=CANCEL)": @"OPCIONES DEL REPRODUCTOR: (FLECHAS=MOVER/CAMBIAR, ENTER=ACEPTAR, ESC=CANCELAR)",
@@ -1318,7 +1574,7 @@ const char *TR(const char *english)
         @"$%02X-$%02X (ghostregs start at %02X)": @"$%02X-$%02X (ghostregs desde %02X)",
         @"PACKING RESULTS:": @"RESULTADO DEL EMPAQUETADO:",
         @"Playroutine:     %d bytes": @"Reproductor:     %d bytes",
-        @"Songtable:       %d bytes": @"Tabla de temas:  %d bytes",
+        @"Songtable:       %d bytes": @"Subtemas:        %d bytes",
         @"Song-orderlists: %d bytes": @"Orden patrones:  %d bytes",
         @"Patterntable:    %d bytes": @"Tabla patrones:  %d bytes",
         @"Patterns:        %d bytes": @"Patrones:        %d bytes",
@@ -1329,7 +1585,7 @@ const char *TR(const char *english)
         @"SID - SIDPlay music file format          ": @"SID - música para SIDPlay                ",
         @"PRG - C64 native format                  ": @"PRG - formato nativo de la C64           ",
         @"BIN - Raw binary format (no startaddress)": @"BIN - binario crudo (sin dirección)",
-        @"NO SONGS, NO DATA TO SAVE!": @"¡NO HAY TEMAS NI DATOS PARA GUARDAR!",
+        @"NO SONGS, NO DATA TO SAVE!": @"¡NO HAY SUBTEMAS NI DATOS PARA GUARDAR!",
         @"OUT OF MEMORY IN PACKER/RELOCATOR!": @"¡SIN MEMORIA EN EL EXPORTADOR!",
         @"COULD NOT OPEN PLAYROUTINE!": @"¡NO SE PUDO ABRIR EL REPRODUCTOR!",
         @"ILLEGAL SONG RESTART POSITION! (SUBTUNE %02X, CHANNEL %d)": @"¡POSICIÓN DE REINICIO INVÁLIDA! (SUBTEMA %02X, CANAL %d)",
@@ -1381,9 +1637,19 @@ static void takedrop(const void *ev)
   if (data && *data) { snprintf(pend_open, sizeof pend_open, "%s", data); pending |= 16; }
 }
 
+// mouse wheel / trackpad (SDL 3 SDL_MouseWheelEvent: float y at byte 28; macOS already applies
+// the "natural scrolling" setting to it)
+#define SDL3_EVENT_MOUSE_WHEEL 0x403
+
 static bool sdl3_watch(void *userdata, void *ev)
 {
-  if (*(const unsigned int *)ev == SDL3_EVENT_DROP_FILE) takedrop(ev);
+  unsigned int type = *(const unsigned int *)ev;
+  if (type == SDL3_EVENT_DROP_FILE) takedrop(ev);
+  if (type == SDL3_EVENT_MOUSE_WHEEL)
+  {
+    float y = *(const float *)((const unsigned char *)ev + 28);
+    if (y == y && y > -100 && y < 100) wheel_acc += y;
+  }
   return true;
 }
 
@@ -1760,7 +2026,7 @@ static int imp_generate(NSString *out, NSString **error)
     if ([patterns count] + 1 <= 208) plen = L;
   }
   free(cells);
-  if (!plen) { *error = L(@"El tema es demasiado largo o variado para los límites de GoatTracker (208 patrones).",
+  if (!plen) { *error = L(@"El proyecto es demasiado largo o variado para los límites de GoatTracker (208 patrones).",
                           @"The song is too long or varied for GoatTracker's limits (208 patterns)."); return 0; }
   // silence at the end: the song stops instead of starting over
   CELL sil[16]; for (int r = 0; r < 16; r++) { sil[r].note = REST_; sil[r].ins = sil[r].cmd = sil[r].data = 0; }
@@ -1805,7 +2071,7 @@ static int imp_generate(NSString *out, NSString **error)
     if (cb > 65535) cb = 0;
     B(cb & 0xff); B(cb >> 8); B(4); }
   #undef B
-  if (![o writeToFile:out atomically:YES]) { *error = L(@"No se pudo guardar el tema.", @"Could not save the song."); return 0; }
+  if (![o writeToFile:out atomically:YES]) { *error = L(@"No se pudo guardar el proyecto.", @"Could not save the project."); return 0; }
   return 1;
 }
 
@@ -1830,7 +2096,7 @@ static GImpTarget *imptarget = nil;
   [sp setDirectoryURL:[NSURL fileURLWithPath:[imp_path stringByDeletingLastPathComponent]]];
   [sp setNameFieldStringValue:[[[imp_path lastPathComponent] stringByDeletingPathExtension] stringByAppendingPathExtension:@"sng"]];
   UTType *ty = [UTType typeWithFilenameExtension:@"sng"]; if (ty) [sp setAllowedContentTypes:@[ty]];
-  [sp setMessage:L(@"Guardar el tema importado", @"Save the imported song")];
+  [sp setMessage:L(@"Guardar el proyecto importado", @"Save the imported project")];
   if ([sp runModal] != NSModalResponseOK) return;
   NSString *err = nil;
   if (!imp_generate([[sp URL] path], &err))
@@ -2071,7 +2337,7 @@ static NSDictionary *verifpipeline(NSString *dir, NSString *wav, NSString **err)
   runtool(@"gt2reloc", @[ @"tema.sng", @"tema.sid" ], dir, &out);
   if (![[NSFileManager defaultManager] fileExistsAtPath:[dir stringByAppendingPathComponent:@"tema.sid"]])
   {
-    *err = L(@"No se pudo exportar el tema a .sid (revisá el tema en Exportar SID / PRG…).",
+    *err = L(@"No se pudo exportar el proyecto a .sid (revisalo en Exportar SID / PRG…).",
              @"Could not export the song to .sid (check it in Export SID / PRG…).");
     return nil;
   }
@@ -2136,7 +2402,7 @@ static void buildverifwin(int busy)
   CGFloat W = 640, H = busy ? 230 : (verif_err ? 260 : (verif_mode ? 300 : 590));
   NSRect old = verifwin ? [verifwin frame] : NSZeroRect;
   [verifwin orderOut:nil];
-  NSString *wt = verif_mode ? L(@"Exportar WAV", @"Export WAV") : L(@"Verificar tema", @"Check Song");
+  NSString *wt = verif_mode ? L(@"Exportar WAV", @"Export WAV") : L(@"Verificar proyecto", @"Check Project");
   verifwin = themedwindow(W, H, wt);
   NSView *v = [verifwin contentView];
   NSImageView *icon = [NSImageView imageViewWithImage:[NSApp applicationIconImage] ?: [NSImage new]];
@@ -2158,8 +2424,8 @@ static void buildverifwin(int busy)
   {
     verif_spin = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(28, H - 182, 32, 32)];
     [verif_spin setStyle:NSProgressIndicatorStyleSpinning]; [verif_spin startAnimation:nil]; [v addSubview:verif_spin];
-    NSTextField *m = label(verif_mode ? L(@"Exportando el tema al .sid y grabándolo con el reproductor real…", @"Exporting to .sid and recording it with the real player…")
-                                      : L(@"Exportando el tema al .sid y midiéndolo con el reproductor real…", @"Exporting to .sid and measuring it with the real player…"),
+    NSTextField *m = label(verif_mode ? L(@"Exportando el proyecto al .sid y grabándolo con el reproductor real…", @"Exporting to .sid and recording it with the real player…")
+                                      : L(@"Exportando el proyecto al .sid y midiéndolo con el reproductor real…", @"Exporting to .sid and measuring it with the real player…"),
                            [NSFont systemFontOfSize:13], ncol(t->text), NSTextAlignmentLeft);
     [m setFrame:NSMakeRect(72, H - 175, W - 100, 20)]; [v addSubview:m];
   }
@@ -2202,8 +2468,8 @@ static void buildverifwin(int busy)
     if (!late) verifrow(v, y, W, 0, L(@"Ataques", @"Attacks"),
                         [NSString stringWithFormat:L(@"Los %@ ataques arrancan a tiempo: no hay bug de ADSR.", @"All %@ attacks start on time: no ADSR bug."), num(att, 0)]);
     else verifrow(v, y, W, 1, L(@"Ataques demorados (bug de ADSR)", @"Delayed attacks (ADSR bug)"),
-                  [NSString stringWithFormat:L(@"%@ de %@ ataques arrancan hasta %@ ms tarde (%@). Probá otro hard restart en Ajustes del tema.",
-                                               @"%@ of %@ attacks start up to %@ ms late (%@). Try another hard restart in Song Settings."),
+                  [NSString stringWithFormat:L(@"%@ de %@ ataques arrancan hasta %@ ms tarde (%@). Probá otro hard restart en Ajustes del proyecto.",
+                                               @"%@ of %@ attacks start up to %@ ms late (%@). Try another hard restart in Project Settings."),
                    num(late, 0), num(att, 0), num(maxd * 1000.0 / clk, 0), [first componentsJoinedByString:@", "]]);
     y -= dy;
     // CPU
@@ -2221,7 +2487,7 @@ static void buildverifwin(int busy)
     else
       verifrow(v, y, W, 2, L(@"Duración", @"Length"),
                [r[@"bucle"] doubleValue] >= 0
-               ? [NSString stringWithFormat:L(@"%@ y vuelve a empezar desde %@: el tema no termina.", @"%@, then it loops from %@: the song never ends."),
+               ? [NSString stringWithFormat:L(@"%@ y vuelve a empezar desde %@: no tiene final.", @"%@, then it loops from %@: it never ends."),
                   mmss([r[@"longitud"] doubleValue]), mmss([r[@"bucle"] doubleValue])]
                : [NSString stringWithFormat:L(@"Más de %@ sin repetirse.", @"Over %@ without repeating."), mmss([r[@"longitud"] doubleValue])]);
     y -= dy;
@@ -2249,7 +2515,7 @@ static NSString *tempdir(void)
 static NSString *songtitle(void)
 {
   NSString *s = [NSString stringWithCString:songfilename encoding:NSISOLatin1StringEncoding];
-  return [s length] ? s : L(@"Tema sin nombre", @"Untitled song");
+  return [s length] ? s : L(@"Proyecto sin nombre", @"Untitled project");
 }
 
 static void startverify(NSString *wav)
@@ -2276,7 +2542,7 @@ static void askwav(void)
   [sp setNameFieldStringValue:name];
   [sp setDirectoryURL:[NSURL fileURLWithPath:[[NSFileManager defaultManager] currentDirectoryPath]]];
   UTType *ty = [UTType typeWithFilenameExtension:@"wav"]; if (ty) [sp setAllowedContentTypes:@[ty]];
-  [sp setMessage:L(@"Exportar el tema a WAV, tal como suena el .sid", @"Export the song to WAV, exactly as the .sid sounds")];
+  [sp setMessage:L(@"Exportar el proyecto a WAV, tal como suena el .sid", @"Export the project to WAV, exactly as the .sid sounds")];
   if ([sp runModal] != NSModalResponseOK || ![sp URL]) return;
   startverify([[sp URL] path]);
 }
@@ -2379,3 +2645,217 @@ static void filltempos(void)
     [popTempo selectItemAtIndex:0];
   }
 }
+
+// Before each redraw: find the beat rows of the pattern editor (the row number is printed
+// in the "beat" color) and force a redraw of the rows whose band appears or disappears.
+void skin_prepareframe(const unsigned *scr, unsigned *prev, int columns)
+{
+  for (int c = 0; c < 3; c++)
+    for (int y = 3; y <= 33; y++)
+    {
+      int beat = 0;
+      if (skin_mainscreen)
+      {
+        unsigned v = scr[y * columns + 3 + 15 * c], ch = v & 0xff;   // first digit of the row number
+        // only real rows: the row number is shown (blank above and below the pattern)
+        beat = (((v >> 16) & 0xf) == G_COMMAND) && ((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'F'));
+      }
+      if (beat != beatrow[c][y])
+      {
+        beatrow[c][y] = beat;
+        for (int x = 2 + 15 * c; x < 15 + 15 * c; x++) prev[y * columns + x] = 0xffffffff;
+      }
+    }
+}
+
+// ------------------------------------------------------------------ toolbar
+//
+// A native-looking toolbar above the grid: transport, a tempo display, the edit areas as a
+// segmented control, and theme / settings / help. Drawn into the background layer with
+// the grid's font and size; clicks arrive from getkey (skin_toolmouse).
+
+typedef struct { CGRect r; int action; int group; } TOOLITEM;   // r: top-left pixel coordinates
+static TOOLITEM tbitems[24];
+static int ntb = 0;
+static int tb_mode = -1, tb_playing = 0, tb_lastplay = -1, tb_hover = -1, tb_rawdown = 0;
+static char tb_lcd[96] = "";
+int (*skin_toolhook)(int action) = NULL;
+int skin_inhelp = 0;
+void skin_sethelp(int on) { if (on != skin_inhelp) { skin_inhelp = on; tb_dirty = 1; } }
+
+static NSArray *tb_modes(void)
+{
+  return @[ L(@"Patrones", @"Patterns"), L(@"Orden", @"Order"), L(@"Instrumento", @"Instrument"),
+            L(@"Tablas", @"Tables"), L(@"Datos", @"Info") ];
+}
+
+static void tblayout(void)
+{
+  // on the reticle: items start and end on columns; the text row is row -2
+  ntb = 0;
+  int row = skin_offy - 2 * chh;                        // top of row -2
+  int bh = (int)lround(chh * 1.5), y0 = row + (chh - bh) / 2;
+  int col = 0;
+  #define CX(c) (skin_offx + (c) * cw)
+  for (int i = 0; i < 4; i++) { tbitems[ntb++] = (TOOLITEM){ CGRectMake(CX(col), y0, 4 * cw, bh), 1 + i, 0 }; col += 4; }
+  int right = cols + 3;                                 // the grid, its two gap columns and the inner margin
+  // the tempo display, centered in the toolbar (the edit areas are reached by clicking a box or with Tab)
+  int lw = (int)strlen(tb_lcd) + 4;                     // two empty columns on each side of the text
+  if (lw < 17) lw = 17;
+  int dc = (right - lw) / 2;
+  tbitems[ntb++] = (TOOLITEM){ CGRectMake(CX(dc), y0, lw * cw, bh), 0, 1 };
+  for (int i = 0; i < 3; i++)
+    tbitems[ntb++] = (TOOLITEM){ CGRectMake(CX(right - (3 - i) * 4), y0, 4 * cw, bh), 20 + i, 3 };
+  #undef CX
+}
+
+// text on the reticle: one character per cell, glyphs placed exactly as in the grid
+static void tbtextcells(CGContextRef ctx, NSString *str, int px, int rowtop, int H, RGB col)
+{
+  CTFontRef f = makefont(glyphsize);
+  CGFloat adv;
+  { UniChar u = 'M'; CGGlyph g; CGSize a; CTFontGetGlyphsForCharacters(f, &u, &g, 1);
+    CTFontGetAdvancesForGlyphs(f, kCTFontOrientationHorizontal, &g, &a, 1); adv = a.width; }
+  CGContextSetRGBFillColor(ctx, col.r / 255.0, col.g / 255.0, col.b / 255.0, 1);
+  CGFloat by = H - (rowtop + chh) + glyphbase;
+  for (NSUInteger i = 0; i < [str length]; i++)
+  {
+    UniChar u = [str characterAtIndex:i]; CGGlyph g;
+    if (u == ' ' || !CTFontGetGlyphsForCharacters(f, &u, &g, 1)) continue;
+    CGPoint pt = CGPointMake(px + i * cw + floor((cw - adv) / 2.0), by);
+    CTFontDrawGlyphs(f, &g, &pt, 1, ctx);
+  }
+  CFRelease(f);
+}
+
+static void tbsymbol(CGContextRef ctx, NSString *name, CGRect r, RGB col)
+{
+  NSImage *im = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
+  if (!im) return;
+  NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:chh * 0.52 weight:NSFontWeightSemibold];
+  cfg = [cfg configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithHierarchicalColor:
+         [NSColor colorWithSRGBRed:col.r / 255.0 green:col.g / 255.0 blue:col.b / 255.0 alpha:1]]];
+  im = [im imageWithSymbolConfiguration:cfg];
+  NSSize sz = [im size];
+  NSRect dr = NSMakeRect(r.origin.x + (r.size.width - sz.width) / 2, r.origin.y + (r.size.height - sz.height) / 2, sz.width, sz.height);
+  NSGraphicsContext *old = [NSGraphicsContext currentContext];
+  [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO]];
+  [im drawInRect:dr];
+  [NSGraphicsContext setCurrentContext:old];
+}
+
+static void painttoolbar(CGContextRef ctx, int H)
+{
+  const THEME *t = &themes[theme];
+  #define TMIX(P, Q, K) ((RGB){ (unsigned char)((P).r * (1 - (K)) + (Q).r * (K)), \
+                               (unsigned char)((P).g * (1 - (K)) + (Q).g * (K)), \
+                               (unsigned char)((P).b * (1 - (K)) + (Q).b * (K)) })
+  #define TFILL(c) CGContextSetRGBFillColor(ctx, (c).r / 255.0, (c).g / 255.0, (c).b / 255.0, 1)
+  #define TSTROKE(c) CGContextSetRGBStrokeColor(ctx, (c).r / 255.0, (c).g / 255.0, (c).b / 255.0, 1)
+  tblayout();
+  CGFloat hair = 1.0;
+  // groups: rounded containers with hairline edges (0 transport, 1 display, 2 areas, 3 tools)
+  for (int gidx = 0; gidx < 4; gidx++)
+  {
+    CGRect u = CGRectNull;
+    for (int i = 0; i < ntb; i++) if (tbitems[i].group == gidx) u = CGRectUnion(u, tbitems[i].r);
+    if (CGRectIsNull(u)) continue;
+    CGRect cr = CGRectMake(u.origin.x, H - u.origin.y - u.size.height, u.size.width, u.size.height);
+    CGFloat rad = u.size.height * 0.30;
+    RGB fill = (gidx == 1) ? TMIX(t->bg, t->accent, 0.07f) : TMIX(t->bar, t->text, 0.07f);
+    CGPathRef p = CGPathCreateWithRoundedRect(CGRectInset(cr, hair / 2, hair / 2), rad, rad, NULL);
+    TFILL(fill); CGContextAddPath(ctx, p); CGContextFillPath(ctx);
+    // segments: selected / lit / under the mouse, clipped to the container
+    CGContextSaveGState(ctx);
+    CGContextAddPath(ctx, p); CGContextClip(ctx);
+    int prevsel = 0;
+    for (int i = 0; i < ntb; i++)
+    {
+      TOOLITEM *it = &tbitems[i];
+      if (it->group != gidx || gidx == 1) continue;
+      CGRect r = CGRectMake(it->r.origin.x, H - it->r.origin.y - it->r.size.height, it->r.size.width, it->r.size.height);
+      int sel = (gidx == 3 && it->action == 22 && skin_inhelp) ||
+                (gidx == 2 && it->action - 10 == tb_mode) ||
+                (gidx == 0 && tb_playing && it->action - 1 == tb_lastplay && it->action != 4);
+      if (sel) { TFILL(TMIX(t->bar, t->accent, 0.62f)); CGContextFillRect(ctx, r); }
+      else if (i == tb_hover) { TFILL(TMIX(t->bar, t->text, 0.16f)); CGContextFillRect(ctx, r); }
+      // separator before this segment
+      if (CGRectGetMinX(r) > CGRectGetMinX(cr) + 1 && !sel && !prevsel)
+      {
+        TFILL(TMIX(t->bar, t->text, 0.16f));
+        CGContextFillRect(ctx, CGRectMake(CGRectGetMinX(r), r.origin.y + r.size.height * 0.22, hair, r.size.height * 0.56));
+      }
+      prevsel = sel;
+      RGB fg = sel ? t->bg : t->title;
+      if (gidx == 2) tbtextcells(ctx, tb_modes()[it->action - 10], (int)it->r.origin.x + cw, skin_offy - 2 * chh, H, fg);
+      else
+      {
+        static NSString *sym[] = { @"backward.end.fill", @"play.fill", @"repeat", @"stop.fill" };
+        static NSString *tools[] = { @"circle.lefthalf.filled", @"slider.horizontal.3", @"questionmark.circle" };
+        tbsymbol(ctx, (gidx == 0) ? sym[it->action - 1] : tools[it->action - 20], r, fg);
+      }
+    }
+    CGContextRestoreGState(ctx);
+    TSTROKE(TMIX(fill, t->text, 0.16f)); CGContextSetLineWidth(ctx, hair);
+    CGContextAddPath(ctx, p); CGContextStrokePath(ctx);
+    if (gidx == 1)
+    {
+      NSString *l = [NSString stringWithCString:tb_lcd encoding:NSISOLatin1StringEncoding] ?: @"";
+      int n = (int)[l length], wcols = (int)lround(u.size.width / cw);
+      tbtextcells(ctx, l, (int)u.origin.x + ((wcols - n) / 2) * cw, skin_offy - 2 * chh, H, t->accent);
+    }
+    CGPathRelease(p);
+  }
+  // hairline between the toolbar and the status row
+  TFILL(TMIX(t->bar, t->text, 0.10f));
+  CGContextFillRect(ctx, CGRectMake(0, H - (skin_offy - chh / 2), layerw, hair));
+  #undef TMIX
+  #undef TFILL
+  #undef TSTROKE
+}
+
+void skin_toolstate(int editmode, int playing, int lastplay, const char *lcd)
+{
+  if (editmode != tb_mode || playing != tb_playing || lastplay != tb_lastplay || strcmp(lcd, tb_lcd))
+  {
+    tb_mode = editmode; tb_playing = playing; tb_lastplay = lastplay;
+    snprintf(tb_lcd, sizeof tb_lcd, "%s", lcd);
+    tb_dirty = 1;
+  }
+}
+
+// mouse in surface pixels; returns 1 if it is over the toolbar (the grid ignores it)
+int skin_toolmouse(int px, int py, int down)
+{
+  if (!skin_active) return 0;
+  int over = -1;
+  if (py < skin_offy)
+  {
+    if (!ntb) tblayout();
+    for (int i = 0; i < ntb; i++)
+      if (tbitems[i].action && CGRectContainsPoint(tbitems[i].r, CGPointMake(px, py))) over = i;
+  }
+  if (over != tb_hover) { tb_hover = over; tb_dirty = 1; }
+  if (down && !tb_rawdown && over >= 0)
+  {
+    int a = tbitems[over].action;
+    if (a == 20) { pend_theme = (theme + 1) % NTHEMES; pending |= 1; }
+    else if (a == 21) { if (target) [target showSong:nil]; }
+    else if (a == 22) { pend_key = skin_inhelp ? SDLK_ESCAPE : SDLK_F12; pending |= 4; }   // the help button opens and closes the help
+    else if (skin_toolhook) skin_toolhook(a);
+    tb_dirty = 1;
+  }
+  tb_rawdown = down;
+  return py < skin_offy;
+}
+
+// copies the toolbar band of the background to the screen (after a toolbar-only change)
+void skin_drawtoolbar(void *surface)
+{
+  SDL_Surface *s = (SDL_Surface *)surface;
+  if (!layer || s->w != layerw || s->h != layerh) return;
+  for (int y = 0; y < skin_offy && y < layerh; y++)
+    memcpy((Uint8 *)s->pixels + y * s->pitch, layer + y * layerw, layerw * sizeof(Uint32));
+}
+
+int skin_extrarows(void) { return skin_active ? 1 : 0; }   // the empty row under the status row   // rows of air on the other screens (help scroll)

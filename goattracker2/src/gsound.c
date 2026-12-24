@@ -337,8 +337,94 @@ void sound_suspend(void)
   #endif
 }
 
+// ---- Cabrita: screen in step with the audio
+#include <time.h>
+#define VIEWRING 1024
+static PLAYVIEW viewring[VIEWRING];
+static volatile long viewhead = 0;          // frames recorded (audio thread)
+static volatile int viewgen = 0;            // bumped when playback starts
+static volatile long long mixedsamples = 0; // samples generated so far (audio thread)
+static volatile long long anchorsample = 0; // first sample of the latest audio callback
+static volatile double anchortime = 0.0, lastmixtime = 0.0;
+static double viewlatency = -1.0;           // seconds from generating a sample to hearing it
+
+static double nowseconds(void)
+{
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
+// called after each player frame, in the audio thread
+static void recordview(void)
+{
+  extern CHN chn[];
+  extern int timemin, timesec, timeframe;
+  PLAYVIEW *v = &viewring[viewhead % VIEWRING];
+  int c;
+  v->sample = mixedsamples;
+  v->gen = viewgen;
+  for (c = 0; c < MAX_CHN; c++)
+  {
+    v->pattptr[c] = chn[c].pattptr;
+    v->pattnum[c] = chn[c].pattnum;
+    v->songptr[c] = chn[c].songptr;
+    v->advance[c] = chn[c].advance;
+    v->env[c] = (unsigned char)sid_envlevel(c);
+    v->note[c] = chn[c].note;
+    v->instr[c] = chn[c].instr;
+  }
+  v->tmin = timemin; v->tsec = timesec; v->tframe = timeframe;
+  __atomic_add_fetch(&viewhead, 1, __ATOMIC_RELEASE);
+}
+
+// called for each block the mixer fills, in the audio thread
+static void countmixed(unsigned samples)
+{
+  double t = nowseconds();
+  // a new audio callback starts when the mixer was idle for a while: its first sample
+  // goes to the output now, after what the device still has queued
+  if (t - lastmixtime > 0.002) { anchorsample = mixedsamples; anchortime = t; }
+  lastmixtime = t;
+  mixedsamples += samples;
+}
+
+int sound_getview(PLAYVIEW *out)
+{
+  long head, i, n;
+  long long heard;
+  int gen = viewgen;
+  if ((!initted) || (!isplaying()) || (!snd_mixrate)) return 0;
+  if (viewlatency < 0.0)
+  {
+    // what the output device keeps queued after our buffer is handed over (about two
+    // device periods on macOS); CABRITA_LATENCIA_MS adjusts it
+    const char *e = getenv("CABRITA_LATENCIA_MS");
+    viewlatency = (e && *e) ? atof(e) / 1000.0 : 0.020;
+  }
+  heard = anchorsample + (long long)((nowseconds() - anchortime - viewlatency) * snd_mixrate);
+  if (heard > mixedsamples) heard = mixedsamples;
+  head = __atomic_load_n(&viewhead, __ATOMIC_ACQUIRE);
+  n = (head < VIEWRING) ? head : VIEWRING;
+  {
+    PLAYVIEW *best = NULL, *oldest = NULL;
+    for (i = 1; i <= n; i++)
+    {
+      PLAYVIEW *v = &viewring[(head - i) % VIEWRING];
+      if (v->gen != gen) break;
+      oldest = v;
+      if (v->sample <= heard) { best = v; break; }
+    }
+    if (!best) best = oldest;            // playback just started: its first frame
+    if (!best) return 0;
+    *out = *best;
+  }
+  return 1;
+}
+
 void sound_flush(void)
 {
+  viewgen++;   // Cabrita: a new playback, forget the frames of the previous one
   #ifdef __WIN32__
   SDL_LockMutex(flushmutex);
   flushplayerthread = TRUE;
@@ -435,6 +521,7 @@ void sound_playrout(void)
   int c;
 
   playroutine();
+  recordview();
   if (usehardsid)
   {
     #ifdef __WIN32__
@@ -492,6 +579,7 @@ void sound_mixer(Sint32 *dest, unsigned samples)
   if (!buffer) return;
 
   sid_fillbuffer(buffer, samples,editorInfo.adparam);
+  countmixed(samples);
   if (writehandle)
     fwrite(buffer, samples * sizeof(Uint16), 1, writehandle);
 

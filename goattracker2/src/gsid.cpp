@@ -209,3 +209,12 @@ int sid_fillbuffer(short *ptr, int samples, unsigned int adparam)
   return total;
 }
 
+
+// Cabrita: envelope level (0-255) of a voice, for the channel meters
+int sid_envlevel(int v)
+{
+  if ((v < 0) || (v > 2)) return 0;
+  if (sidfp) return sidfp->envlevel(v);
+  if (sid) return sid->read_state().envelope_counter[v];
+  return 0;
+}

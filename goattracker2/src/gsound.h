@@ -33,4 +33,20 @@ void sound_uninit(void);
 void sound_suspend(void);
 void sound_flush(void);
 
+// Cabrita: what the screen shows while playing is what is being heard, not what the
+// player has just computed (that is one audio buffer ahead).
+#ifndef MAX_CHN
+#define MAX_CHN 3
+#endif
+typedef struct
+{
+  long long sample;                  // first audio sample of this player frame
+  int gen;                           // playback started by initsong (see sound_flush)
+  unsigned pattptr[MAX_CHN];
+  unsigned char pattnum[MAX_CHN], songptr[MAX_CHN], advance[MAX_CHN];
+  unsigned char env[MAX_CHN], note[MAX_CHN], instr[MAX_CHN];   // for the channel meters
+  int tmin, tsec, tframe;
+} PLAYVIEW;
+int sound_getview(PLAYVIEW *v);      // 1 if v holds the frame being heard now
+
 #endif

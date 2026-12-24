@@ -519,9 +519,9 @@ void relocator(void)
   clearscreen();
   printblankc(0, 0, 15+16, MAX_COLUMNS);
   if (!strlen(loadedsongfilename))
-    sprintf(textbuffer, TR("%s Packer/Relocator"), programname);
+    if (skin_active) sprintf(textbuffer, "%s", TR("Packer/Relocator")); else sprintf(textbuffer, TR("%s Packer/Relocator"), programname);
   else
-    sprintf(textbuffer, TR("%s Packer/Relocator - %s"), programname, loadedsongfilename);
+    if (skin_active) sprintf(textbuffer, TR("Packer/Relocator - %s"), loadedsongfilename); else sprintf(textbuffer, TR("%s Packer/Relocator - %s"), programname, loadedsongfilename);
   textbuffer[MAX_COLUMNS] = 0;
   printtext(0, 0, 15+16, textbuffer);
   skin_box(2, 2, 97, 2 + MAX_OPTIONS, 1);
@@ -1451,9 +1451,9 @@ void relocator(void)
   clearscreen();
   printblankc(0, 0, 15+16, MAX_COLUMNS);
   if (!strlen(loadedsongfilename))
-    sprintf(textbuffer, TR("%s Packer/Relocator"), programname);
+    if (skin_active) sprintf(textbuffer, "%s", TR("Packer/Relocator")); else sprintf(textbuffer, TR("%s Packer/Relocator"), programname);
   else
-    sprintf(textbuffer, TR("%s Packer/Relocator - %s"), programname, loadedsongfilename);
+    if (skin_active) sprintf(textbuffer, TR("Packer/Relocator - %s"), loadedsongfilename); else sprintf(textbuffer, TR("%s Packer/Relocator - %s"), programname, loadedsongfilename);
   textbuffer[80] = 0;
   printtext(0, 0, 15+16, textbuffer);
 
