@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Arma el instalador distribucion/Cabrita-VERSION.dmg: la app, un acceso a
-# Aplicaciones para arrastrarla, un LÉEME y el código fuente completo (la GPL pide
+# Aplicaciones para arrastrarla, un LÉEME (en castellano y en inglés) y el código fuente completo (la GPL pide
 # ofrecerlo junto con el programa). Si falta el código fuente, lo arma.
 #
 # Uso:  ./empaquetar-dmg.sh                (después de ./empaquetar-app.sh)
@@ -37,7 +37,9 @@ paso "Cabrita.app" ditto "$APP" "$VOL/Cabrita.app"
 paso "acceso a Aplicaciones" ln -s /Applications "$VOL/Aplicaciones"
 paso "código fuente" cp "$FUENTE" "$VOL/"
 cat > "$VOL/LÉEME.txt" <<TXT
-Cabrita $VERSION — tracker para el SID de la Commodore 64, para Mac con Apple Silicon.
+Cabrita $VERSION — tracker para el SID de la Commodore 64, para Mac con Apple Silicon
+y macOS 11 o posterior.
+(In English: READ ME.txt)
 
 INSTALAR
 Arrastrá Cabrita.app a la carpeta Aplicaciones.
@@ -52,13 +54,27 @@ Cabrita es software libre (GPL v2 o posterior), derivado de GoatTracker 2.76
 cabrita-$VERSION-fuente.tar.gz, con las instrucciones para compilarlo en README.md,
 y en https://github.com/esteban1982s/cabrita.
 El aviso de licencia está en Cabrita > Acerca de Cabrita > Ver licencia.
-
------------------------------------------------------------------------------
-Cabrita $VERSION — a Commodore 64 SID tracker for Apple Silicon Macs.
-Install: drag Cabrita.app to Applications. Free software (GPL v2 or later),
-derived from GoatTracker 2.76; full source code in cabrita-$VERSION-fuente.tar.gz.
 TXT
-echo "  ok  LÉEME.txt"
+cat > "$VOL/READ ME.txt" <<TXT
+Cabrita $VERSION — a tracker for the Commodore 64 SID, for Apple Silicon Macs with
+macOS 11 or later.
+(En castellano: LÉEME.txt)
+
+INSTALL
+Drag Cabrita.app to the Applications folder ("Aplicaciones" in this window).
+
+THE FIRST TIME
+If macOS says it cannot verify the developer, open System Settings > Privacy &
+Security and, near the bottom, click "Open Anyway".
+
+SOURCE CODE AND LICENSE
+Cabrita is free software (GPL v2 or later), derived from GoatTracker 2.76
+(© Lasse Öörni and contributors). The complete source code is in
+cabrita-$VERSION-fuente.tar.gz, with build instructions in README.md, and at
+https://github.com/esteban1982s/cabrita.
+The license notice is in Cabrita > About Cabrita > View License.
+TXT
+echo "  ok  LÉEME.txt y READ ME.txt"
 paso "ícono del volumen" cp "$BASE/recursos/cabrita.icns" "$VOL/.VolumeIcon.icns"
 SetFile -a C "$VOL" 2>/dev/null
 

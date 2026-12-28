@@ -39,7 +39,7 @@ mkdir -p "$DEST/goattracker2/linux"
 [[ -e "$BASE/goattracker2/linux/goattracker.1" ]] && cp "$BASE/goattracker2/linux/goattracker.1" "$DEST/goattracker2/linux/"
 paso "scripts" cp "$BASE/empaquetar-app.sh" "$BASE/empaquetar-dmg.sh" "$BASE/preparar-fuente.sh" \
   "$BASE/compilar-sdl.sh" "$DEST/"
-paso "README, CAMBIOS, .gitignore" cp "$BASE/README.md" "$BASE/CAMBIOS.md" "$BASE/.gitignore" "$DEST/"
+paso "README, CAMBIOS, CHANGES, .gitignore" cp "$BASE/README.md" "$BASE/CAMBIOS.md" "$BASE/CHANGES.md" "$BASE/.gitignore" "$DEST/"
 mkdir -p "$DEST/recursos" "$DEST/herramientas"
 paso "recursos" cp "$BASE/recursos/cabrita.svg" "$BASE/recursos/cabrita.icns" "$BASE/recursos/AVISO.txt" "$DEST/recursos/"
 paso "herramientas" cp "$BASE/herramientas/gt2wav.c" "$BASE/herramientas/espectro.c" "$BASE/herramientas/altura.c" \

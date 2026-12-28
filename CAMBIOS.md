@@ -1,5 +1,7 @@
 # Cambios de Cabrita respecto de GoatTracker 2.76 «Silver Fork»
 
+*In English: [CHANGES.md](CHANGES.md).*
+
 Modificaciones hechas por Esteban Sebastiani en diciembre de 2026. Cada archivo
 modificado lleva una nota al principio; los archivos nuevos llevan su propio aviso.
 Las rutas de las tablas son relativas a `goattracker2/`.
@@ -283,8 +285,8 @@ Se sacó del código; todo lo sacado quedó guardado en `_backups/heredado-20261
 ## Compilar desde el repositorio (2026-12-28)
 
 `make` arma `bme/datafile` y `bme/dat2inc` cuando los necesita (`makefile.common`). Antes, quien bajaba el código con
-git podía encontrarse con que faltaban, porque cambian las fechas de los archivos. No van compilados en la fuente. `make` también crea la carpeta `linux/`, que git
-no traía.
+git podía encontrarse con que faltaban, porque cambian las fechas de los archivos. No van compilados en la fuente.
+`make` también crea la carpeta `linux/`, que git no traía.
 
 ## Archivos modificados
 

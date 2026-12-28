@@ -35,12 +35,34 @@ Componentes incluidos:
 
 -----------------------------------------------------------------------------
 
-Cabrita is derived from GoatTracker 2.76 “Silver Fork” (© Lasse Öörni and
-contributors), modified in 2026. It is free software: you can redistribute it
-and/or modify it under the terms of the GNU General Public License as published
-by the Free Software Foundation, either version 2 of the License, or (at your
-option) any later version. It is distributed WITHOUT ANY WARRANTY.
-SDL 3, sdl2-compat and sdl12-compat are under the zlib license.
+Cabrita 0.3
+Copyright © 2026 Esteban Sebastiani
+
+Cabrita is a program derived from GoatTracker 2.76 “Silver Fork” (© Lasse Öörni and
+contributors; see “About Cabrita” for the full credits). It was modified in 2026: new
+macOS interface (themes, menus, native dialogs, automatic language), six-voice projects
+with two SIDs, up to 127 instruments, reSIDfp emulation engine, SID write order free of
+the “ADSR bug”, fixes to the gt2reloc exporter and other changes. The modified files are
+marked in the source code, and the list of changes is in CHANGES.md.
+
+Source code: the installer (Cabrita-0.3.dmg) includes the complete source code in
+cabrita-0.3-fuente.tar.gz, with instructions to build it. It is also at
+https://github.com/esteban1982s/cabrita
+
+This program is free software: you can redistribute it and/or modify it under the terms
+of the GNU General Public License as published by the Free Software Foundation, either
+version 2 of the License, or (at your option) any later version. It is distributed in the
+hope that it will be useful, but WITHOUT ANY WARRANTY. The full text of the license
+follows.
+
+Included components:
+- reSID / reSID-fp (Dag Lem, Antti S. Lankila): GPL v2 or later.
+- libresidfp 1.3.1, the reSIDfp engine of the libsidplayfp project (Dag Lem, Antti S.
+  Lankila, Leandro Nini): GPL v2 or later. With a single addition, marked in the code
+  (reading the envelope levels for the meters).
+- Two-SID players from GoatTracker Stereo 2.77 (Lasse Öörni, “Cadaver”): GPL v2 or later.
+- 6510 assembler from Exomizer 2 (Magnus Lind): included in GoatTracker.
+- SDL 3, sdl2-compat and sdl12-compat (Sam Lantinga and contributors): zlib license.
 
 =============================================================================
 
