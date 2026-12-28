@@ -1249,6 +1249,13 @@ mt_packedrestnonew:
         ;Instrument change
 
 mt_instr:
+              .IF (BIGINSTR == 1)
+                cmp #$3f                        ;Cabrita: $3F = instrument number
+                bne mt_instrsmall               ;63-127 in the next byte
+                iny
+                lda (mt_temp1),y
+mt_instrsmall:
+              .ENDIF
                 sta mt_chninstr,x               ;Instrument change, followed
                 iny
                 lda (mt_temp1),y                ;by either FX or note

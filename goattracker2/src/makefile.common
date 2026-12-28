@@ -17,19 +17,36 @@ EXE=	$(PREFIX)goattrk2$(SUFFIX) \
 
 all: $(EXE)
 
+# Cabrita: libresidfp 1.3.1 (the reSIDfp engine of the libsidplayfp project), built with the
+# options its own configure uses; the sources are in libresidfp/ as they came, plus the two
+# headers configure generates (siddefs-fp.h and residfp/sidversion.h)
+LIBRESIDFP=libresidfp/Dac.o libresidfp/EnvelopeGenerator.o libresidfp/ExternalFilter.o libresidfp/Filter.o \
+libresidfp/Filter6581.o libresidfp/Filter8580.o libresidfp/FilterModelConfig.o libresidfp/FilterModelConfig6581.o \
+libresidfp/FilterModelConfig8580.o libresidfp/Integrator6581.o libresidfp/Integrator8580.o libresidfp/OpAmp.o \
+libresidfp/SID.o libresidfp/Spline.o libresidfp/State.o libresidfp/WaveformCalculator.o libresidfp/WaveformGenerator.o \
+libresidfp/resample/SincResampler.o libresidfp/residfp/residfp.o
+
+libresidfp/%.o: libresidfp/%.cpp
+	$(CXX) -std=c++17 -O3 -ffast-math -fno-unsafe-math-optimizations -Ilibresidfp -c -o $@ $<
+
 # Cabrita: measures and renders exported .sid files with the real 6502 player
-$(PREFIX)cabrita-sid$(SUFFIX): cabrita-sid.o gverif.o \
+$(PREFIX)cabrita-sid$(SUFFIX): cabrita-sid.o gverif.o $(LIBRESIDFP) \
 resid/envelope.o resid/extfilt.o resid/filter.o resid/pot.o resid/sid.o resid/wave.o resid/wave6581__ST.o \
 resid/wave6581_P_T.o resid/wave6581_PS_.o resid/wave6581_PST.o resid/wave8580__ST.o resid/wave8580_P_T.o \
-resid/wave8580_PS_.o resid/wave8580_PST.o resid/voice.o
+resid/wave8580_PS_.o resid/wave8580_PST.o resid/voice.o \
+resid-fp/envelopefp.o resid-fp/extfiltfp.o resid-fp/filterfp.o resid-fp/potfp.o resid-fp/sidfp.o \
+resid-fp/wavefp.o resid-fp/voicefp.o
 	$(CXX) -o $@ $^
 	strip $@
 
 gverif.o: gverif.c gverif.h
-cabrita-sid.o: cabrita-sid.cpp gverif.h
+cabrita-sid.o: cabrita-sid.cpp gverif.h libresidfp/residfp/residfp.h
+cabrita-sid.o: CXXFLAGS+=-Ilibresidfp
+gsid.o: gsid.cpp gsid.h libresidfp/residfp/residfp.h
+gsid.o: CXXFLAGS+=-Ilibresidfp
 
 $(PREFIX)goattrk2$(SUFFIX): goatdata.o goattrk2.o gsong.o gorder.o gpattern.o ginstr.o gtable.o gplay.o gdisplay.o \
-gfile.o greloc.o ghelp.o gsound.o gconsole.o gsid.o gundo.o gcabrita.o \
+gfile.o greloc.o ghelp.o gsound.o gconsole.o gsid.o gundo.o gcabrita.o grecover.o $(LIBRESIDFP) \
 resid/envelope.o resid/extfilt.o resid/filter.o resid/pot.o resid/sid.o resid/wave.o resid/wave6581__ST.o \
 resid/wave6581_P_T.o resid/wave6581_PS_.o resid/wave6581_PST.o resid/wave8580__ST.o resid/wave8580_P_T.o \
 resid/wave8580_PS_.o resid/wave8580_PST.o resid/voice.o \
@@ -41,10 +58,18 @@ bme/bme_gfx.o bme/bme_snd.o bme/bme_win.o bme/bme_mou.o bme/bme_kbd.o bme/bme_io
 	$(CXX) -o $@ $^ $(LIBS)
 	strip $@
 
+# Cabrita: every object of the editor is rebuilt when any header changes. Without this, a
+# change in a header (MAX_INSTR or MAX_CHN in gcommon.h, a struct in gplay.h) left the files
+# that were not edited compiled with the old values.
+CABRITA_HEADERS=$(wildcard *.h bme/*.h)
+$(patsubst %.c,%.o,$(wildcard *.c)) $(patsubst %.cpp,%.o,$(wildcard *.cpp)) gskin.o: $(CABRITA_HEADERS)
+$(patsubst %.c,%.o,$(wildcard bme/bme*.c)): $(wildcard bme/*.h)
+$(LIBRESIDFP): $(wildcard libresidfp/*.h libresidfp/resample/*.h libresidfp/residfp/*.h)
+
 # it would be nice not having to link things like resid, however the source is
 # not ready for that
 $(PREFIX)gt2reloc$(SUFFIX): goatdata.o gt2reloc.o gsong.o gorder.o gpattern.o ginstr.o gtable.o gplay.o gdisplay.o \
-gfile.o ghelp.o gsound.o gconsole.o gsid.o gundo.o gcabrita.o \
+gfile.o ghelp.o gsound.o gconsole.o gsid.o gundo.o gcabrita.o $(LIBRESIDFP) \
 resid/envelope.o resid/extfilt.o resid/filter.o resid/pot.o resid/sid.o resid/wave.o resid/wave6581__ST.o \
 resid/wave6581_P_T.o resid/wave6581_PS_.o resid/wave6581_PST.o resid/wave8580__ST.o resid/wave8580_P_T.o \
 resid/wave8580_PS_.o resid/wave8580_PST.o resid/voice.o \
@@ -68,10 +93,18 @@ $(PREFIX)sngspli2$(SUFFIX): sngspli2.o bme/bme_end.o
 	$(CC) -o $@ $^
 	strip $@
 
-goattrk2.dat: player.s altplayer.s chargen.bin palette.bin cursor.bin bcursor.bin goattrk2.bmp goattrk2.seq
+# Cabrita: the two tools that pack the data are built when needed (after a git clone the file
+# dates change, and make asks for them)
+bme/datafile: bme/datafile.c bme/bme_end.c
+	$(CC) $(CFLAGS) -o $@ $^
+
+bme/dat2inc: bme/dat2inc.c
+	$(CC) -o $@ $<
+
+goattrk2.dat: player.s altplayer.s player2.s altplayer2.s chargen.bin palette.bin cursor.bin bcursor.bin goattrk2.bmp goattrk2.seq | bme/datafile
 	./bme/datafile $@ goattrk2.seq
 
-goatdata.c: goattrk2.dat
+goatdata.c: goattrk2.dat | bme/dat2inc
 	./bme/dat2inc $< $@
 
 # gt2reloc.c includes greloc.c: rebuild it when the relocator changes
@@ -86,4 +119,5 @@ clean:
 	$(RM) bme/*.o
 	$(RM) resid/*.o
 	$(RM) resid-fp/*.o
+	$(RM) libresidfp/*.o libresidfp/resample/*.o libresidfp/residfp/*.o
 	$(RM) $(EXE)

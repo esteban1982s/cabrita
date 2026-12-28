@@ -2,8 +2,12 @@
 #define GFILE_H
 
 #define MAX_DIRFILES 16384
-#define MAX_FILENAME 60
-#define MAX_PATHNAME 256
+// Cabrita: 60 and 256 in GoatTracker: a project whose name was longer than 59 did not open. macOS
+// allows 255 bytes in a name and 1024 in a path (gt2reloc keeps a whole path in the "file name").
+#define MAX_FILENAME 1024
+#define MAX_PATHNAME 1024
+#define MAX_TEXTBUFFER 4096
+#define FILESEL_WIDTH 60          // columns for names in the text-mode file selector
 
 typedef struct
 {

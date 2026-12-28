@@ -52,6 +52,7 @@ unsigned adparam = 0x0f00;
 unsigned ntsc = 0;
 unsigned patterndispmode = 0;
 unsigned sidaddress = 0xd400;
+unsigned sid2address = 0xd500;   // Cabrita: segundo SID
 unsigned finevibrato = 1;
 unsigned optimizepulse = 1;
 unsigned optimizerealtime = 1;
@@ -390,6 +391,10 @@ int main(int argc, char **argv)
   {
     extern void sid_init(int speed, unsigned m, unsigned ntsc, unsigned interpolate, unsigned customclockrate, unsigned usefp);
     extern int sid_fillbuffer(short *ptr, int samples, unsigned int adparam);
+    extern int sid_fillbuffer2(short *lptr, short *rptr, int samples, unsigned int adparam);
+    extern int numchannels;
+    int estereo = numchannels > 3;      /* Cabrita: 6 voces -> WAV estéreo, SID 1 izquierda y SID 2 derecha */
+    short buf2[4096], inter[8192];
     extern CHN chn[];
     const int rate = 44100;
     int fps = ntsc ? 60 : 50;
@@ -414,18 +419,27 @@ int main(int argc, char **argv)
       playroutine();
       while (got < want)
       {
-        int r = sid_fillbuffer(buf + got, want - got, editorInfo.adparam);
+        int r = estereo ? sid_fillbuffer2(buf + got, buf2 + got, want - got, editorInfo.adparam)
+                        : sid_fillbuffer(buf + got, want - got, editorInfo.adparam);
         if (r <= 0) break;
         got += r;
       }
-      fwrite(buf, sizeof(short), got, w);
+      if (estereo)
+      {
+        int k;
+        for (k = 0; k < got; k++) { inter[2*k] = buf[k]; inter[2*k+1] = buf2[k]; }
+        fwrite(inter, sizeof(short), got * 2, w);
+      }
+      else
+        fwrite(buf, sizeof(short), got, w);
       total += got;
     }
     {
-      unsigned int datalen = total * 2, riff = 36 + datalen, br = rate * 2, sr = rate;
+      int nc = estereo ? 2 : 1;
+      unsigned int datalen = total * 2 * nc, riff = 36 + datalen, br = rate * 2 * nc, sr = rate;
       memcpy(hdr, "RIFF", 4); memcpy(hdr + 4, &riff, 4); memcpy(hdr + 8, "WAVEfmt ", 8);
-      hdr[16] = 16; hdr[20] = 1; hdr[22] = 1; memcpy(hdr + 24, &sr, 4); memcpy(hdr + 28, &br, 4);
-      hdr[32] = 2; hdr[34] = 16; memcpy(hdr + 36, "data", 4); memcpy(hdr + 40, &datalen, 4);
+      hdr[16] = 16; hdr[20] = 1; hdr[22] = nc; memcpy(hdr + 24, &sr, 4); memcpy(hdr + 28, &br, 4);
+      hdr[32] = 2 * nc; hdr[34] = 16; memcpy(hdr + 36, "data", 4); memcpy(hdr + 40, &datalen, 4);
       fseek(w, 0, SEEK_SET); fwrite(hdr, 44, 1, w);
     }
     fclose(w);

@@ -29,6 +29,7 @@ int timeframe = 0;
 
 void printmainscreen(void)
 {
+  setscreenlayout();      // Cabrita: the grid of six voices, when the project has them
   clearscreen();
   printstatus();
   
@@ -69,12 +70,30 @@ void displayupdate(void)
     cursorflash++;
     cursorflash &= 3;
   }
+  {
+    // For testing: CABRITA_VOCES_LUEGO=n changes the project to n voices once the editor runs
+    static int frames = 0;
+    const char *pl = getenv("CABRITA_VOCES_LUEGO");
+    if (pl && ++frames == 60) setnumchannels(atoi(pl));
+  }
+  {
+    // For testing: CABRITA_PROBAR_MUTE_LUEGO="m0 s2 ..." clicks M/S once the editor runs
+    static int frames = 0;
+    const char *pm = getenv("CABRITA_PROBAR_MUTE_LUEGO");
+    if (pm && cabrita_probarmute_luego && ++frames == 60) cabrita_probarmute_luego(pm);
+  }
+  setscreenlayout();      // Cabrita: the project may have changed between 3 and 6 voices
   printstatus();
   fliptoscreen();
 }
 
+void (*cabrita_probarmute_luego)(const char *pm) = NULL;
+
 extern int bottomprompt;
-#define METERX 21       // Cabrita: channel meters in the bottom bar (columns 21-76)
+// Cabrita: an order-list row of voices 4-6 (rows 6-8, under the first three): real position
+#define OLX(x, c) (((c) >= 3) ? SCR_RAW + (x) + scrextrax : (x))
+#define METERX 21
+#define BPOSX 102       // Cabrita, six voices: the song positions in the bottom bar (real columns 102-143)       // Cabrita: channel meters in the bottom bar (columns 21-76)
 int cabrita_lastplay = -1;   // Cabrita: 0 start, 1 position, 2 pattern: what started the song
 
 void printstatus(void)
@@ -88,7 +107,7 @@ void printstatus(void)
   skin_panels_clear();
   // (one empty column inside each side: channels span columns 1-15, 16-30, 31-45 with their
   // data in 2-14, 17-29, 32-44; the right boxes span 49-100 with their data in 50-99)
-  for (c = 0; c < MAX_CHN; c++) skin_panel(1.0f + 15*c, 1.75f, 15.999f + 15*c, 34.25f, 2);
+  for (c = 0; c < numchannels; c++) skin_panel(1.0f + CHX(c), 1.75f, 15.999f + CHX(c), 34.25f + ((c >= 3) ? scrextray : 0), 2);
   skin_panel(49.0f, 1.75f, 100.999f, 6.25f, 2);
   skin_panel(49.0f, 6.75f, 100.999f, 13.25f, 2);
   skin_panel(49.0f, 13.75f, 100.999f, 30.25f, 2);
@@ -99,7 +118,7 @@ void printstatus(void)
     // the cursor row as a line across the three channels
     {
       int cy = 3 + editorInfo.eppos - editorInfo.epview;
-      if ((cy >= 3) && (cy <= 33)) skin_panel(1.15f, cy + 0.02f, 45.85f, cy + 0.98f, 8);
+      if ((cy >= 3) && (cy <= 33)) skin_panel(1.15f, cy + 0.02f, scrextrax ? SCR_RAW + 90.85f : 45.85f, cy + 0.98f, 8);
     }
   }
 
@@ -118,8 +137,19 @@ void printstatus(void)
     if (editorInfo.multiplier) CHIP((editorInfo.multiplier >= 10) ? 77 : 78, 79, 0);
     else CHIP(77, 80, 0);
     CHIP(82, 84, interpolate & 1);
-    CHIP(86, 87, interpolate & 2);
+    CHIP(86, 87, (interpolate & 6) == 2);
+    CHIP(89, 91, interpolate & 4);   // Cabrita: FP2, the current reSIDfp engine
+    // Cabrita: the general mute (M) and solo (S) buttons, to the left of FV: lit while any
+    // channel is muted, or in solo
+    CHIP(TOPX(43), TOPX(43), anymute());
+    CHIP(TOPX(46), TOPX(46), anysolo());
     #undef CHIP
+    // Cabrita: the mute (M) and solo (S) buttons of each channel title, chips like those above
+    for (c = 0; c < numchannels; c++)
+    {
+      skin_panel(7.0f + CHX(c), 2.14f, 8.0f + CHX(c), 2.86f, chn[c].mute ? 5 : 6);
+      skin_panel(10.0f + CHX(c), 2.14f, 11.0f + CHX(c), 2.86f, issolo(c) ? 5 : 6);
+    }
   }
 
   printblankc(0, 0, 15+16, MAX_COLUMNS);
@@ -130,17 +160,25 @@ void printstatus(void)
     {
       // Cabrita: the app name is already in the menu bar; here only the project
       if (!strlen(loadedsongfilename)) sprintf(textbuffer, "%s", TR("Untitled project"));
-      else sprintf(textbuffer, "%s", loadedsongfilename);
+      else sprintf(textbuffer, "%s", skin_gridname(loadedsongfilename));
     }
     else if (!strlen(loadedsongfilename))
       sprintf(textbuffer, "%s - %s", programname, patchname);
     else
       sprintf(textbuffer, "%s - %s", programname, loadedsongfilename);
-    textbuffer[49] = 0;
+    // Cabrita: the name ends before the general M and S buttons (three voices), or before the
+    // columns that move to the right (six voices)
+    textbuffer[skin_active ? (scrextrax ? 46 : 40) : 49] = 0;
     printtext(0, 0, 15+16, textbuffer);
 
     int fg_active = 7;
     int fg_inactive = 8;
+
+    if (skin_active)
+    {
+      printtext(TOPX(43), 0, (anymute() ? fg_active : fg_inactive)+16, "M");
+      printtext(TOPX(46), 0, (anysolo() ? fg_active : fg_inactive)+16, "S");
+    }
 
     printtext(40+10, 0, fg_inactive+16, "FV PO RO");
 
@@ -174,14 +212,19 @@ void printstatus(void)
     }
     else printtext(67+10, 0, fg_active+16, "25Hz");
 
-    printtext(72+10, 0, fg_inactive+16, "INT FP");
+    printtext(72+10, 0, fg_inactive+16, "INT FP FP2");
 
     if (interpolate & 1) {
       printtext(72+10, 0, fg_active+16, "INT");
     }
 
-    if (interpolate & 2) {
+    if ((interpolate & 6) == 2) {
       printtext(76+10, 0, fg_active+16, "FP");
+    }
+
+    // Cabrita: the current reSIDfp engine (libresidfp) instead of the two GoatTracker came with
+    if (interpolate & 4) {
+      printtext(79+10, 0, fg_active+16, "FP2");
     }
 
     if (!skin_active) { const char *h = TR("F12=HELP"); printtext(MAX_COLUMNS - (int)strlen(h), 0, 15+16, h); }   // Cabrita: the toolbar has a help button
@@ -214,7 +257,7 @@ void printstatus(void)
 
   if ((followplay) && (isplaying()))
   {
-    for (c = 0; c < MAX_CHN; c++)
+    for (c = 0; c < numchannels; c++)
     {
       int newpos = VPATTPTR(c) / 4;
       if (VADVANCE(c)) editorUndoInfo.editorInfo[c].epnum = VPATTNUM(c);
@@ -247,19 +290,22 @@ void printstatus(void)
     }
   }
 
-  for (c = 0; c < MAX_CHN; c++)
+  for (c = 0; c < numchannels; c++)
   {
     // Cabrita: the title starts in the same column as the row numbers (one column in);
     // the pattern number stays in columns 13-14 (clicks change it)
     if (skin_active)
     {
-      sprintf(textbuffer, TR("CH %d PATT %02X"), c+1, editorUndoInfo.editorInfo[c].epnum);
-      printtext(3+c*15, 2, CTITLE, textbuffer);
+      // Cabrita: "C1  M  S  00": mute (M, column 7) and solo (S, column 10) buttons, lit when on
+      sprintf(textbuffer, "C%d        %02X", c+1, editorUndoInfo.editorInfo[c].epnum);
+      printtext(3+CHX(c), 2, CTITLE, textbuffer);
+      printtext(7+CHX(c), 2, chn[c].mute ? CCOMMAND : CNORMAL, "M");   // as the chips of the top bar
+      printtext(10+CHX(c), 2, issolo(c) ? CCOMMAND : CNORMAL, "S");
     }
     else
     {
       sprintf(textbuffer, TR("CHN %d PATT.%02X"), c+1, editorUndoInfo.editorInfo[c].epnum);
-      printtext(2+c*15, 2, CTITLE, textbuffer);
+      printtext(2+CHX(c), 2, CTITLE, textbuffer);
     }
 
     for (d = 0; d < VISIBLEPATTROWS; d++)
@@ -273,7 +319,7 @@ void printstatus(void)
         if (chnrow == p) color = CPLAYING;
       }
 
-      if (chn[c].mute) color = CMUTE;
+      if (issilent(c)) color = CMUTE;
       if (p == editorInfo.eppos) color = CEDIT;
       if ((p < 0) || (p > pattlen[editorUndoInfo.editorInfo[c].epnum]))
       {
@@ -315,31 +361,36 @@ void printstatus(void)
       textbuffer[3] = 0;
       if (p%stepsize)
       {
-        printtext(2+c*15, 3+d, CNORMAL, textbuffer);
+        printtext(2+CHX(c), 3+d, CNORMAL, textbuffer);
       }
       else
       {
-        printtext(2+c*15, 3+d, CCOMMAND, textbuffer);
+        printtext(2+CHX(c), 3+d, CCOMMAND, textbuffer);
       }
       if (color == CNORMAL)
         color2 = CCOMMAND;
       else
         color2 = color;
-      printtext(6+c*15, 3+d, color2, &textbuffer[4]);
-      printtext(10+c*15, 3+d, color, &textbuffer[8]);
-      printtext(12+c*15, 3+d, color2, &textbuffer[10]);
-      printtext(13+c*15, 3+d, color, &textbuffer[11]);
+      // Cabrita: Verificar proyecto found the .sid starts this note late (ADSR bug)
+      if ((color == CNORMAL) && (p >= 0) && (p < pattlen[editorUndoInfo.editorInfo[c].epnum]) &&
+          cabrita_ismarked(editorUndoInfo.editorInfo[c].epnum, p))
+        printtext(6+CHX(c), 3+d, CWARN, &textbuffer[4]);
+      else
+        printtext(6+CHX(c), 3+d, color2, &textbuffer[4]);
+      printtext(10+CHX(c), 3+d, color, &textbuffer[8]);
+      printtext(12+CHX(c), 3+d, color2, &textbuffer[10]);
+      printtext(13+CHX(c), 3+d, color, &textbuffer[11]);
       if (c == editorInfo.epmarkchn)
       {
         if (editorInfo.epmarkstart <= editorInfo.epmarkend)
         {
           if ((p >= editorInfo.epmarkstart) && (p <= editorInfo.epmarkend))
-            printbg(2+c*15+4, 3+d, 1, 9);
+            printbg(2+CHX(c)+4, 3+d, 1, 9);
         }
         else
         {
           if ((p <= editorInfo.epmarkstart) && (p >= editorInfo.epmarkend))
-            printbg(2+c*15+4, 3+d, 1, 9);
+            printbg(2+CHX(c)+4, 3+d, 1, 9);
         }
       }
       if ((color == CEDIT) && (editorInfo.editmode == EDIT_PATTERN) && (editorInfo.epchn == c))
@@ -347,11 +398,11 @@ void printstatus(void)
         switch(editorInfo.epcolumn)
         {
           case 0:
-          if (!eamode) printbg(2+c*15+4, 3+d, cc, 3);
+          if (!eamode) printbg(2+CHX(c)+4, 3+d, cc, 3);
           break;
 
           default:
-          if (!eamode) printbg(2+c*15+7+editorInfo.epcolumn, 3+d, cc, 1);
+          if (!eamode) printbg(2+CHX(c)+7+editorInfo.epcolumn, 3+d, cc, 1);
           break;
         }
       }
@@ -360,10 +411,10 @@ void printstatus(void)
 
   sprintf(textbuffer, TR("CHN ORDERLIST (SUBTUNE %02X, POS %02X)"), editorInfo.esnum, editorInfo.eseditpos);
   printtext(40+10, 2, CTITLE, textbuffer);
-  for (c = 0; c < MAX_CHN; c++)
+  for (c = 0; c < numchannels; c++)
   {
     sprintf(textbuffer, skin_active ? "%d  " : " %d ", c+1);   // Cabrita: aligned with the other boxes
-    printtext(40+10, 3+c, 15, textbuffer);
+    printtext(OLX(40+10, c), 3+c, 15, textbuffer);
     for (d = 0; d < VISIBLEORDERLIST; d++)
     {
       int p = editorInfo.esview+d;
@@ -419,7 +470,7 @@ void printstatus(void)
           if (color == CNORMAL) color = CCOMMAND;
         }
       }
-      printtext(44+10+d*3, 3+c, color, textbuffer);
+      printtext(OLX(44+10+d*3, c), 3+c, color, textbuffer);
       if (c == editorInfo.esmarkchn)
       {
         if (editorInfo.esmarkstart <= editorInfo.esmarkend)
@@ -427,9 +478,9 @@ void printstatus(void)
           if ((p >= editorInfo.esmarkstart) && (p <= editorInfo.esmarkend))
           {
             if (p != editorInfo.esmarkend)
-              printbg(44+10+d*3, 3+c, 1, 3);
+              printbg(OLX(44+10+d*3, c), 3+c, 1, 3);
             else
-              printbg(44+10+d*3, 3+c, 1, 2);
+              printbg(OLX(44+10+d*3, c), 3+c, 1, 2);
           }
         }
         else
@@ -437,9 +488,9 @@ void printstatus(void)
           if ((p <= editorInfo.esmarkstart) && (p >= editorInfo.esmarkend))
           {
             if (p != editorInfo.esmarkstart)
-              printbg(44+10+d*3, 3+c, 1, 3);
+              printbg(OLX(44+10+d*3, c), 3+c, 1, 3);
             else
-              printbg(44+10+d*3, 3+c, 1, 2);
+              printbg(OLX(44+10+d*3, c), 3+c, 1, 2);
           }
         }
       }
@@ -504,6 +555,7 @@ void printstatus(void)
   sprintf(textbuffer, "%s", TR("WAVE TBL  PULSETBL  FILT.TBL  SPEEDTBL"));
   printtext(40+10, 14, CTITLE, textbuffer);
 
+  cabrita_checkfilter(NULL, 0, 0);   // Cabrita: filter rows that wrap the cutoff
   for (c = 0; c < MAX_TABLES; c++)
   {
     for (d = 0; d < VISIBLETABLEROWS; d++)
@@ -523,11 +575,14 @@ void printstatus(void)
 
         case FTBL:
         if ((ltable[c][p] >= 0x80) || ((!ltable[c][p]) && (rtable[c][p]))) color = CCOMMAND;
+        if (cabrita_filtwrap[p]) color = CWARN;
         break;
       }
       if ((p == editorInfo.etpos) && (editorInfo.etnum == c)) color = CEDIT;
       sprintf(textbuffer, "%02X:%02X %02X", p+1, ltable[c][p], rtable[c][p]);
       printtext(40+10+10*c, 15+d, color, textbuffer);
+      if ((c == FTBL) && (cabrita_filtwrap[p]) && (color == CWARN))
+        printbg(40+10+10*c, 15+d, CWARNBG, 8);   // Cabrita: the cutoff wraps on this row
 
       if (editorInfo.etmarknum == c)
       {
@@ -620,8 +675,11 @@ void printstatus(void)
 
   printtext(10, 36, CEDIT, textbuffer);
 
-  printtext(80, 35, CTITLE, TR(" CHN1   CHN2   CHN3 "));
-  for (c = 0; c < MAX_CHN; c++)
+  if (scrextrax)
+    printtext(SCR_RAW + BPOSX, 35 + scrextray, CTITLE, skin_spanish() ? " CAN1   CAN2   CAN3   CAN4   CAN5   CAN6" : " CHN1   CHN2   CHN3   CHN4   CHN5   CHN6");
+  else
+    printtext(80, 35, CTITLE, TR(" CHN1   CHN2   CHN3 "));
+  for (c = 0; c < numchannels; c++)
   {
     int chnpos = VSONGPTR(c);
     int chnrow = VPATTPTR(c)/4;
@@ -632,37 +690,40 @@ void printstatus(void)
 
     sprintf(textbuffer, "%03d/%02d",
       chnpos,chnrow);
-    printtext(80+7*c, 36, CEDIT, textbuffer);
+    if (scrextrax) printtext(SCR_RAW + BPOSX + 7*c, 36 + scrextray, CEDIT, textbuffer);
+    else printtext(80+7*c, 36, CEDIT, textbuffer);
   }
 
-  if (editorInfo.etlock) printtext(78, 36, CTITLE, " ");
-    else printtext(78, 36, CTITLE, "U");
+  if (editorInfo.etlock) printtext(scrextrax ? SCR_RAW + BPOSX - 2 : 78, scrextrax ? 36 + scrextray : 36, CTITLE, " ");
+    else printtext(scrextrax ? SCR_RAW + BPOSX - 2 : 78, scrextrax ? 36 + scrextray : 36, CTITLE, "U");
 
   if ((skin_active) && (!bottomprompt))
   {
     // Cabrita: a level meter per channel (the SID envelope) and the note being heard
-    for (c = 0; c < MAX_CHN; c++)
+    // (six voices: narrower meters, 13 columns apart, at real positions of the wider bar)
+    int nm = scrextrax ? 10 : 12, step = scrextrax ? 13 : 19, raw = scrextrax ? SCR_RAW : 0, by = scrextray;
+    for (c = 0; c < numchannels; c++)
     {
-      int x0 = METERX + 19 * c, lvl = hasview ? pv.env[c] * 96 / 255 : 0, i;
-      int mcol = chn[c].mute ? CMUTE : CEDIT;
+      int x0 = raw + METERX + step * c, lvl = hasview ? pv.env[c] * (nm * 8) / 255 : 0, i;
+      int mcol = issilent(c) ? CMUTE : CEDIT;
       char m[13];
-      for (i = 0; i < 12; i++)
+      for (i = 0; i < nm; i++)
       {
         int k = lvl - i * 8;
         if (k < 0) k = 0;
         if (k > 8) k = 8;
         m[i] = (char)(0x84 + k);
       }
-      m[12] = 0;
+      m[nm] = 0;
       sprintf(textbuffer, "%d", c + 1);
-      printtext(x0, 35, CTITLE, textbuffer);
-      printtext(x0 + 2, 35, mcol, m);
+      printtext(x0, 35 + by, CTITLE, textbuffer);
+      printtext(x0 + 2, 35 + by, mcol, m);
       if ((hasview) && (isplaying()) && (pv.note[c] < 96) && (pv.env[c] >= 4))
         sprintf(textbuffer, "%s %02X", notename[pv.note[c]], pv.instr[c]);
       else
         sprintf(textbuffer, "--- --");
-      printblank(x0, 36, 14);
-      printtext(x0 + 2, 36, chn[c].mute ? CMUTE : CNORMAL, textbuffer);
+      printblank(x0, 36 + by, nm + 2);
+      printtext(x0 + 2, 36 + by, issilent(c) ? CMUTE : CNORMAL, textbuffer);
     }
   }
 }

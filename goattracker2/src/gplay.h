@@ -48,6 +48,8 @@ typedef struct
   unsigned char tick;
   unsigned char tempo;
   unsigned char mute;
+  unsigned char solo;     // Cabrita: the S button of the channel (see issilent)
+  unsigned char solowas;  // Cabrita: in solo when the general S button took all the solos away
   unsigned char advance;
   unsigned char gatetimer;
 } CHN;
@@ -69,6 +71,13 @@ void rewindsong(void);
 void playtestnote(int note, int ins, int chnnum);
 void releasenote(int chnnum);
 void mutechannel(int chnnum);
+void solochannel(int chnnum);
+int issolo(int chnnum);
+int issilent(int chnnum);
+int anymute(void);
+int anysolo(void);
+void muteall(void);
+void soloall(void);
 int isplaying(void);
 void playroutine(void);
 

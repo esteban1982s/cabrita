@@ -3,14 +3,7 @@
 
 #ifdef GSOUND_C
 
-#ifdef __WIN32__
-#include <winioctl.h>
-#else
 #include <sys/stat.h>
-#include <fcntl.h>
-#include <sys/ioctl.h>
-#include "cwsid.h"
-#endif
 
 #endif
 
@@ -28,7 +21,7 @@
 
 #define MIXBUFFERSIZE 65536
 
-int sound_init(unsigned b, unsigned mr, unsigned writer, unsigned hardsid, unsigned m, unsigned ntsc, unsigned multiplier, unsigned catweasel, unsigned interpolate, unsigned customclockrate);
+int sound_init(unsigned b, unsigned mr, unsigned writer, unsigned m, unsigned ntsc, unsigned multiplier, unsigned interpolate, unsigned customclockrate);
 void sound_uninit(void);
 void sound_suspend(void);
 void sound_flush(void);
@@ -36,7 +29,7 @@ void sound_flush(void);
 // Cabrita: what the screen shows while playing is what is being heard, not what the
 // player has just computed (that is one audio buffer ahead).
 #ifndef MAX_CHN
-#define MAX_CHN 3
+#define MAX_CHN 6
 #endif
 typedef struct
 {

@@ -9,6 +9,13 @@
 
 #include "goattrk2.h"
 #include "gcabrita.h"
+#include <fcntl.h>
+#include <limits.h>
+#include <time.h>
+#ifdef __APPLE__
+#include <copyfile.h>
+#include <sys/attr.h>
+#endif
 
 INSTR instr[MAX_INSTR];
 unsigned char ltable[MAX_TABLES][MAX_TABLELEN];
@@ -20,14 +27,276 @@ char authorname[MAX_STR];
 char copyrightname[MAX_STR];
 int pattlen[MAX_PATT];
 int songlen[MAX_SONGS][MAX_CHN];
+int numchannels = 3;
+char loadedsongdir[MAX_PATHNAME];    // Cabrita: folder of the project's file (Save writes there)
+
+// Cabrita: a fingerprint of everything the .sng keeps, to know whether there are unsaved changes
+static unsigned long long savedhash = 0;
+static unsigned long long hashbytes(unsigned long long h, const void *p, size_t n)
+{
+  const unsigned char *b = (const unsigned char *)p;
+  while (n--) h = (h ^ *b++) * 1099511628211ULL;
+  return h;
+}
+unsigned long long songhash(void)
+{
+  SONGSETTINGS st;
+  unsigned long long h = 1469598103934665603ULL;
+  cabrita_getsettings(&st);
+  h = hashbytes(h, &st, sizeof st);
+  h = hashbytes(h, &numchannels, sizeof numchannels);
+  h = hashbytes(h, songname, sizeof songname);
+  h = hashbytes(h, authorname, sizeof authorname);
+  h = hashbytes(h, copyrightname, sizeof copyrightname);
+  h = hashbytes(h, instr, sizeof instr);
+  h = hashbytes(h, ltable, sizeof ltable);
+  h = hashbytes(h, rtable, sizeof rtable);
+  h = hashbytes(h, songorder, sizeof songorder);
+  h = hashbytes(h, songlen, sizeof songlen);
+  h = hashbytes(h, pattern, sizeof pattern);
+  return h;
+}
+void marksongsaved(void) { savedhash = songhash(); }
+int songmodified(void) { return songhash() != savedhash; }
+void getsavedstate(unsigned long long *h) { *h = savedhash; }
+void setsavedstate(unsigned long long h) { savedhash = h; }
+static void rememberdir(void)
+{
+  if (!getcwd(loadedsongdir, sizeof loadedsongdir)) loadedsongdir[0] = 0;
+}
+
+// Cabrita (del GoatTracker Stereo): un proyecto de 6 voces guarda 6 listas de orden por canción; uno de 3, tres.
+// Prueba leer 6 listas válidas (cada una termina en $FF y un punto de repetición dentro de la lista).
+int determinechannels(FILE* handle)
+{
+  int returnpos = ftell(handle);
+  int c, d;
+  int songs = fread8(handle);
+  unsigned char songbuffer[257];
+
+  for (d = 0; d < songs; d++)
+  {
+    for (c = 0; c < MAX_CHN; c++)
+    {
+      int loadsize = fread8(handle);
+      loadsize++;
+      memset(songbuffer, 0, 257);
+      if ((loadsize < 2) || (fread(songbuffer, loadsize, 1, handle) != 1) ||
+          (songbuffer[loadsize - 2] != 0xff) || (songbuffer[loadsize - 1] >= loadsize))
+      {
+        fseek(handle, returnpos, SEEK_SET);
+        return 3;
+      }
+    }
+  }
+  fseek(handle, returnpos, SEEK_SET);
+  return MAX_CHN;
+}
+
+int songhasdata(int s)
+{
+  int c;
+  for (c = 0; c < numchannels; c++)
+    if (!songlen[s][c]) return 0;
+  return 1;
+}
+// Cabrita: do voices 4-6 have anything written (notes, instruments or commands)?
+int extravoiceshavedata(void)
+{
+  int s, c, e, r;
+  if (numchannels <= 3) return 0;
+  for (s = 0; s < MAX_SONGS; s++)
+  {
+    if (!songhasdata(s)) continue;
+    for (c = 3; c < numchannels; c++)
+      for (e = 0; e < songlen[s][c]; e++)
+      {
+        int p = songorder[s][c][e];
+        if (p >= REPEAT) continue;
+        for (r = 0; r < MAX_PATTROWS && pattern[p][r*4] != ENDPATT; r++)
+          if ((pattern[p][r*4] != REST) || pattern[p][r*4+1] || pattern[p][r*4+2] || pattern[p][r*4+3]) return 1;
+      }
+  }
+  return 0;
+}
+
+// Cabrita: change the project between 3 voices (one SID) and 6 voices (two SIDs).
+// To 6: every song gets voices 4-6, each with an empty pattern of its own that no voice
+// uses. To 3: voices 4-6 are left out (not played, not saved). Returns 0 if there are not
+// enough free patterns.
+// Voices 4-6 put aside when the project goes to 3 voices: going back to 6 before loading
+// another project brings them back as they were
+static unsigned char stashorder[MAX_SONGS][3][MAX_SONGLEN+2];
+static int stashlen[MAX_SONGS][3];
+static int stashed = 0;
+void forgetextravoices(void) { stashed = 0; }
+
+int setnumchannels(int n)
+{
+  int s, c, p, k = 0, fresh[3];
+  if ((n != 3) && (n != 6)) return 0;
+  if (n == numchannels) return 1;
+  stopsong();
+  if ((n == 6) && stashed)
+  {
+    for (s = 0; s < MAX_SONGS; s++)
+      for (c = 3; c < 6; c++)
+      {
+        memcpy(songorder[s][c], stashorder[s][c - 3], MAX_SONGLEN+2);
+        songlen[s][c] = stashlen[s][c - 3];
+      }
+    stashed = 0;
+    numchannels = 6;
+    countpatternlengths();
+    return 1;
+  }
+  if (n == 6)
+  {
+    int has[MAX_SONGS];
+    for (s = 0; s < MAX_SONGS; s++) has[s] = songhasdata(s);
+    findusedpatterns();
+    for (p = 0; (p < MAX_PATT) && (k < 3); p++)
+    {
+      int r, empty = 1;
+      if (pattused[p]) continue;
+      for (r = 0; r < MAX_PATTROWS && pattern[p][r*4] != ENDPATT; r++)
+        if ((pattern[p][r*4] != REST) || pattern[p][r*4+1] || pattern[p][r*4+2] || pattern[p][r*4+3]) empty = 0;
+      if (!empty) continue;
+      if (!pattlen[p]) clearpattern(p);
+      fresh[k++] = p;
+    }
+    if (k < 3) return 0;
+    for (s = 0; s < MAX_SONGS; s++)
+    {
+      if (!has[s]) continue;
+      for (c = 3; c < 6; c++)
+      {
+        songorder[s][c][0] = fresh[c - 3];
+        songorder[s][c][1] = LOOPSONG;
+        songorder[s][c][2] = 0;
+        songlen[s][c] = 1;
+      }
+    }
+    for (c = 3; c < 6; c++)
+    {
+      editorUndoInfo.editorInfo[c].epnum = fresh[c - 3];
+      editorUndoInfo.editorInfo[c].espos = 0;
+      editorUndoInfo.editorInfo[c].esend = 0;
+    }
+    numchannels = 6;
+  }
+  else
+  {
+    for (s = 0; s < MAX_SONGS; s++)
+      for (c = 3; c < 6; c++)
+      {
+        memcpy(stashorder[s][c - 3], songorder[s][c], MAX_SONGLEN+2);
+        stashlen[s][c - 3] = songlen[s][c];
+      }
+    stashed = 1;
+    numchannels = 3;
+    for (c = 3; c < 6; c++) chn[c].solo = chn[c].solowas = 0;   // solos left on voices that are not there any more
+    if (editorInfo.epchn >= 3) editorInfo.epchn = 0;
+    if (editorInfo.eschn >= 3) editorInfo.eschn = 0;
+    if (editorInfo.epmarkchn >= 3) editorInfo.epmarkchn = -1;
+    if (editorInfo.esmarkchn >= 3) editorInfo.esmarkchn = -1;
+  }
+  countpatternlengths();
+  return 1;
+}
+
 int highestusedpattern;
 int highestusedinstr;
+
+// Cabrita: writing a file without ever leaving it half written. GoatTracker emptied the file
+// and wrote over it: a power cut (or a full disk) at that moment lost the project. Now the new
+// contents go to a hidden file next to it, are forced to the disk, and only then take its name.
+typedef struct { char real[PATH_MAX]; char tmp[PATH_MAX]; struct stat st; int existed; } SAFEFILE;
+
+static FILE *safeopen(SAFEFILE *s, const char *name)
+{
+  char *slash;
+  FILE *f;
+  s->tmp[0] = 0;
+  s->existed = (stat(name, &s->st) == 0);
+  if (s->existed)
+  {
+    if (access(name, W_OK) != 0) return NULL;            // read only: as before, it is not replaced
+    if (!realpath(name, s->real)) return NULL;           // (through a link, the file it points to)
+    if ((!S_ISREG(s->st.st_mode)) || (s->st.st_nlink > 1)) return fopen(name, "wb");
+  }
+  else if (snprintf(s->real, sizeof s->real, "%s", name) >= (int)sizeof s->real) return NULL;
+  slash = strrchr(s->real, '/');
+  if (snprintf(s->tmp, sizeof s->tmp, "%.*s.cabrita-%d.tmp", slash ? (int)(slash - s->real) + 1 : 0,
+               s->real, (int)getpid()) >= (int)sizeof s->tmp) s->tmp[0] = 0;
+  f = s->tmp[0] ? fopen(s->tmp, "wb") : NULL;
+  if (!f)
+  {
+    // no new files can be made in that folder: write in place, as before
+    s->tmp[0] = 0;
+    f = fopen(name, "wb");
+  }
+  return f;
+}
+
+// a cut in the middle of a save leaves the hidden file behind: the next save there removes it
+static void sweep(const char *real)
+{
+  char d[PATH_MAX], p[PATH_MAX];
+  const char *slash = strrchr(real, '/');
+  DIR *h;
+  struct dirent *de;
+  struct stat st;
+  int pid, n;
+  snprintf(d, sizeof d, "%.*s", slash ? (int)(slash - real) + 1 : 2, slash ? real : "./");
+  h = opendir(d);
+  if (!h) return;
+  while ((de = readdir(h)))
+  {
+    n = 0;
+    if ((sscanf(de->d_name, ".cabrita-%d.tmp%n", &pid, &n) != 1) || (!n) || de->d_name[n]) continue;
+    if (snprintf(p, sizeof p, "%s%s", d, de->d_name) >= (int)sizeof p) continue;
+    if ((stat(p, &st) == 0) && S_ISREG(st.st_mode) && (time(NULL) - st.st_mtime > 60)) unlink(p);
+  }
+  closedir(h);
+}
+
+static int safeclose(SAFEFILE *s, FILE *f)
+{
+  int ok = (!ferror(f)) && (fflush(f) == 0);
+  if (ok)
+  {
+#ifdef F_FULLFSYNC
+    if (fcntl(fileno(f), F_FULLFSYNC) == -1)             // (network disks do not have it)
+#endif
+      if (fsync(fileno(f)) != 0) ok = 0;
+  }
+  if (fclose(f) != 0) ok = 0;
+  if (!s->tmp[0]) return ok;
+  if (ok && getenv("CABRITA_PROBAR_CORTE")) _exit(9);    // for testing: a cut before the change of name
+#ifdef __APPLE__
+  if (ok && s->existed)
+  {
+    // the new file keeps the permissions, Finder tags and creation date of the old one
+    struct attrlist al;
+    memset(&al, 0, sizeof al);
+    al.bitmapcount = ATTR_BIT_MAP_COUNT;
+    al.commonattr = ATTR_CMN_CRTIME;
+    copyfile(s->real, s->tmp, NULL, COPYFILE_SECURITY | COPYFILE_XATTR);
+    setattrlist(s->tmp, &al, &s->st.st_birthtimespec, sizeof s->st.st_birthtimespec, 0);
+  }
+#endif
+  if (ok && (rename(s->tmp, s->real) != 0)) ok = 0;
+  if (!ok) unlink(s->tmp);
+  else sweep(s->real);
+  return ok;
+}
+
+int cabrita_writesong(const char *path);
 
 int savesong(void)
 {
   int c;
-  char ident[] = {'G', 'T', 'S', '5'};
-  FILE *handle;
 
   if (strlen(songfilename) < MAX_FILENAME-4)
   {
@@ -38,7 +307,20 @@ int savesong(void)
     }
     if (!extfound) strcat(songfilename, ".sng");
   }
-  handle = fopen(songfilename, "wb");
+  if (!cabrita_writesong(songfilename)) return 0;
+  strcpy(loadedsongfilename, songfilename);
+  rememberdir();
+  marksongsaved();
+  return 1;
+}
+
+int cabrita_writesong(const char *path)
+{
+  int c;
+  char ident[] = {'G', 'T', 'S', '5'};
+  SAFEFILE sf;
+  FILE *handle = safeopen(&sf, path);
+
   if (handle)
   {
     int d;
@@ -57,6 +339,15 @@ int savesong(void)
         if (c > highestusedinstr) highestusedinstr = c;
       }
     }
+    // Cabrita: con más de 63 instrumentos el proyecto se marca «CBS5» para que GoatTracker
+    // no lo abra (leería los instrumentos 64 en adelante fuera de su memoria).
+    // Hasta 63, el archivo es el mismo GTS5 de siempre.
+    if (highestusedinstr >= GT2_MAX_INSTR)
+    {
+      fseek(handle, 0, SEEK_SET);
+      fwrite("CBS5", 4, 1, handle);
+      fseek(handle, 0, SEEK_END);
+    }
 
     // Write infotexts
     fwrite(songname, sizeof songname, 1, handle);
@@ -67,9 +358,7 @@ int savesong(void)
     c = MAX_SONGS - 1;
     for (;;)
     {
-      if ((songlen[c][0])&&
-         (songlen[c][1])&&
-         (songlen[c][2])) break;
+      if (songhasdata(c)) break;
       if (c == 0) break;
       c--;
     }
@@ -79,7 +368,7 @@ int savesong(void)
     // Write songorderlists
     for (d = 0; d < amount; d++)
     {
-      for (c = 0; c < MAX_CHN; c++)
+      for (c = 0; c < numchannels; c++)
       {
         length = songlen[d][c]+1;
         fwrite8(handle, length);
@@ -122,9 +411,7 @@ int savesong(void)
       fwrite(pattern[c], length * 4, 1, handle);
     }
     songsettings_write(handle);      // Cabrita: per-song settings (ignored by GoatTracker)
-    fclose(handle);
-    strcpy(loadedsongfilename, songfilename);
-    return 1;
+    return safeclose(&sf, handle);
   }
   return 0;
 }
@@ -133,6 +420,7 @@ int saveinstrument(void)
 {
   int c;
   char ident[] = {'G', 'T', 'I', '5'};
+  SAFEFILE sf;
   FILE *handle;
 
   if (strlen(instrfilename) < MAX_FILENAME-4)
@@ -145,7 +433,7 @@ int saveinstrument(void)
     if (!extfound) strcat(instrfilename, ".ins");
   }
 
-  handle = fopen(instrfilename, "wb");
+  handle = safeopen(&sf, instrfilename);
   if (handle)
   {
     fwrite(ident, 4, 1, handle);
@@ -173,13 +461,12 @@ int saveinstrument(void)
       }
       else fwrite8(handle, 0);
     }
-    fclose(handle);
-    return 1;
+    return safeclose(&sf, handle);
   }
   return 0;
 }
 
-void loadsong(void)
+int loadsong(void)
 {
   int c;
   int ok = 0;
@@ -191,7 +478,7 @@ void loadsong(void)
   if (handle)
   {
     fread(ident, 4, 1, handle);
-    if ((!memcmp(ident, "GTS3", 4)) || (!memcmp(ident, "GTS4", 4)) || (!memcmp(ident, "GTS5", 4)))
+    if ((!memcmp(ident, "GTS3", 4)) || (!memcmp(ident, "GTS4", 4)) || (!memcmp(ident, "GTS5", 4)) || (!memcmp(ident, "CBS5", 4)))
     {
       int d;
       int length;
@@ -205,11 +492,14 @@ void loadsong(void)
       fread(authorname, sizeof authorname, 1, handle);
       fread(copyrightname, sizeof copyrightname, 1, handle);
 
+      // Cabrita: ¿3 o 6 voces?
+      numchannels = determinechannels(handle);
+
       // Read songorderlists
       amount = fread8(handle);
       for (d = 0; d < amount; d++)
       {
-        for (c = 0; c < MAX_CHN; c++)
+        for (c = 0; c < numchannels; c++)
         {
           length = fread8(handle);
           loadsize = length;
@@ -221,6 +511,12 @@ void loadsong(void)
       amount = fread8(handle);
       for (c = 1; c <= amount; c++)
       {
+        if (c >= MAX_INSTR)
+        {
+          // Cabrita: más instrumentos de los que entran: se saltean
+          fseek(handle, 9 + MAX_INSTRNAMELEN, SEEK_CUR);
+          continue;
+        }
         instr[c].ad = fread8(handle);
         instr[c].sr = fread8(handle);
         instr[c].ptr[WTBL] = fread8(handle);
@@ -269,7 +565,7 @@ void loadsong(void)
       amount = fread8(handle);
       for (d = 0; d < amount; d++)
       {
-        for (c = 0; c < MAX_CHN; c++)
+        for (c = 0; c < numchannels; c++)
         {
           length = fread8(handle);
           loadsize = length;
@@ -361,7 +657,7 @@ void loadsong(void)
       amount = fread8(handle);
       for (d = 0; d < amount; d++)
       {
-        for (c = 0; c < MAX_CHN; c++)
+        for (c = 0; c < numchannels; c++)
         {
           length = fread8(handle);
           loadsize = length;
@@ -849,7 +1145,11 @@ void loadsong(void)
             if (!instr[c].firstwave) instr[c].gatetimer |= 0x40;
         }
     }
+    rememberdir();
+    forgetextravoices();  // Cabrita: voices put aside belonged to the previous project
+    marksongsaved();      // Cabrita: as it is on disk, no changes yet
   }
+  return ok;
 }
 
 void loadinstrument(void)
@@ -1241,6 +1541,7 @@ void clearsong(int cs, int cp, int ci, int ct, int cn)
   if (!(cs | cp | ci | ct | cn)) return;
 
   stopsong();
+  if (cs) numchannels = 3;          // Cabrita: un proyecto nuevo es de un SID (3 voces)
 
   masterfader = 0x0f;
   editorInfo.epmarkchn = -1;
@@ -1252,14 +1553,21 @@ void clearsong(int cs, int cp, int ci, int ct, int cn)
   {
     int d;
     chn[c].mute = 0;
+    chn[c].solo = 0;
+    chn[c].solowas = 0;
     if (editorInfo.multiplier)
       chn[c].tempo = editorInfo.multiplier*6-1;
     else
       chn[c].tempo = 6-1;
-    chn[c].pattptr = 0;
+    // Cabrita: with the player stopped, the position a stop leaves (0x7fffffff: the next
+    // pattern is fetched when playback starts). It used to be 0 here and become that value
+    // only if the audio thread handled the stop of the load afterwards: a race at startup,
+    // and the stopped player skips a pulse table step on a row's first frame when it is 0.
+    chn[c].pattptr = isplaying() ? 0 : 0x7fffffff;
     if (cs)
     {
       memset(loadedsongfilename, 0, sizeof loadedsongfilename);
+      loadedsongdir[0] = 0;
       for (d = 0; d < MAX_SONGS; d++)
       {
         memset(&songorder[d][c][0], 0, MAX_SONGLEN+2);
@@ -1325,6 +1633,8 @@ void clearsong(int cs, int cp, int ci, int ct, int cn)
 
   if (cs)
 	  undoInitAllAreas();
+  if (cs || cp) forgetextravoices();
+  if (cs && cp && ci && ct) marksongsaved();   // Cabrita: a new, empty project has nothing to save
 }
 
 void countpatternlengths(void)
@@ -1401,11 +1711,9 @@ int insertpattern(int p)
 
   for (c = 0; c < MAX_SONGS; c++)
   {
-    if ((songlen[c][0]) &&
-        (songlen[c][1]) &&
-        (songlen[c][2]))
+    if (songhasdata(c))
     {
-      for (d = 0; d < MAX_CHN; d++)
+      for (d = 0; d < numchannels; d++)
       {
         for (e = 0; e < songlen[c][d]; e++)
         {
@@ -1416,7 +1724,7 @@ int insertpattern(int p)
     }
   }
   
-  for (c = 0; c < MAX_CHN; c++)
+  for (c = 0; c < numchannels; c++)
   {
     if ((editorUndoInfo.editorInfo[c].epnum > p) && (editorUndoInfo.editorInfo[c].epnum != MAX_PATT-1)) editorUndoInfo.editorInfo[c].epnum++;
   }
@@ -1436,11 +1744,9 @@ void deletepattern(int p)
 
   for (c = 0; c < MAX_SONGS; c++)
   {
-    if ((songlen[c][0]) &&
-        (songlen[c][1]) &&
-        (songlen[c][2]))
+    if (songhasdata(c))
     {
-      for (d = 0; d < MAX_CHN; d++)
+      for (d = 0; d < numchannels; d++)
       {
         for (e = 0; e < songlen[c][d]; e++)
         {
@@ -1451,7 +1757,7 @@ void deletepattern(int p)
     }
   }
   
-  for (c = 0; c < MAX_CHN; c++)
+  for (c = 0; c < numchannels; c++)
   {
     if (editorUndoInfo.editorInfo[c].epnum > p) editorUndoInfo.editorInfo[c].epnum--;
   }
@@ -1474,11 +1780,9 @@ void findusedpatterns(void)
   memset(pattused, 0, sizeof pattused);
   for (c = 0; c < MAX_SONGS; c++)
   {
-    if ((songlen[c][0]) &&
-        (songlen[c][1]) &&
-        (songlen[c][2]))
+    if (songhasdata(c))
     {
-      for (d = 0; d < MAX_CHN; d++)
+      for (d = 0; d < numchannels; d++)
       {
         for (e = 0; e < songlen[c][d]; e++)
         {
@@ -1510,11 +1814,9 @@ void findduplicatepatterns(void)
 
             for (f = 0; f < MAX_SONGS; f++)
             {
-              if ((songlen[f][0]) &&
-                  (songlen[f][1]) &&
-                  (songlen[f][2]))
+              if (songhasdata(f))
               {
-                for (g = 0; g < MAX_CHN; g++)
+                for (g = 0; g < numchannels; g++)
                 {
                   for (h = 0; h < songlen[f][g]; h++)
                   {
@@ -1524,7 +1826,7 @@ void findduplicatepatterns(void)
                 }
               }
             }
-            for (f = 0; f < MAX_CHN; f++)
+            for (f = 0; f < numchannels; f++)
               if (editorUndoInfo.editorInfo[f].epnum == d) editorUndoInfo.editorInfo[f].epnum = c;
           }
         }
@@ -1552,7 +1854,7 @@ void optimizeeverything(int oi, int ot)
       for (d = 0; d < MAX_PATTROWS; d++)
       {
         if (pattern[c][d*4] == ENDPATT) break;
-        if (pattern[c][d*4+1])
+        if ((pattern[c][d*4+1]) && (pattern[c][d*4+1] < MAX_INSTR))
           instrused[pattern[c][d*4+1]] = 1;
       }
     }
@@ -1563,25 +1865,36 @@ void optimizeeverything(int oi, int ot)
 
   if (oi)
   {
-    for (c = MAX_INSTR-2; c >= 1; c--)
+    // Cabrita: se compactan los instrumentos 1-127 salvo el $3F, que se queda en su lugar
+    // (como en GoatTracker, donde era el último: puede ser el instrumento de tempo).
+    // Con 63 instrumentos o menos el resultado es el mismo de siempre.
+    unsigned char newnum[MAX_INSTR];
+    int next = 1;
+    memset(newnum, 0, sizeof newnum);
+    for (c = 1; c < MAX_INSTR; c++)
     {
-      if (!instrused[c])
+      if (c == TEMPO_INSTR) { newnum[c] = c; continue; }
+      if (!instrused[c]) continue;
+      if (next == TEMPO_INSTR) next++;
+      newnum[c] = next++;
+    }
+    for (c = 1; c < MAX_INSTR; c++)
+    {
+      if (c == TEMPO_INSTR) continue;
+      if (!newnum[c]) clearinstr(c);
+      else if (newnum[c] != c)
       {
+        instr[newnum[c]] = instr[c];
         clearinstr(c);
-
-        if (c < MAX_INSTR-2)
-        {
-          memmove(&instr[c], &instr[c+1], (MAX_INSTR-2-c) * sizeof(INSTR));
-          clearinstr(MAX_INSTR-2);
-          for (d = 0; d < MAX_PATT; d++)
-          {
-            for (e = 0; e < pattlen[d]; e++)
-            {
-              if ((pattern[d][e*4+1] > c) && (pattern[d][e*4+1] != MAX_INSTR-1))
-                pattern[d][e*4+1]--;
-            }
-          }
-        }
+      }
+    }
+    for (d = 0; d < MAX_PATT; d++)
+    {
+      for (e = 0; e < pattlen[d]; e++)
+      {
+        int i = pattern[d][e*4+1];
+        if ((i > 0) && (i < MAX_INSTR) && (i != TEMPO_INSTR))
+          pattern[d][e*4+1] = newnum[i];
       }
     }
   }
@@ -1618,9 +1931,7 @@ void mergesong(void)
   c = MAX_SONGS - 1;
   for (;;)
   {
-    if ((songlen[c][0])&&
-       (songlen[c][1])&&
-       (songlen[c][2])) break;
+    if (songhasdata(c)) break;
     if (c == 0) break;
     c--;
   }     
@@ -1639,7 +1950,7 @@ void mergesong(void)
   if (handle)
   {
     fread(ident, 4, 1, handle);
-    if ((!memcmp(ident, "GTS3", 4)) || (!memcmp(ident, "GTS4", 4)) || (!memcmp(ident, "GTS5", 4)))
+    if ((!memcmp(ident, "GTS3", 4)) || (!memcmp(ident, "GTS4", 4)) || (!memcmp(ident, "GTS5", 4)) || (!memcmp(ident, "CBS5", 4)))
     {
       int d;
       int e;
@@ -1650,13 +1961,17 @@ void mergesong(void)
       // Skip infotexts
       fseek(handle, sizeof songname + sizeof authorname + sizeof copyrightname, SEEK_CUR);
 
+      // Cabrita: solo se combinan proyectos con la misma cantidad de voces
+      if (determinechannels(handle) != numchannels)
+        goto ABORT;
+
       // Read songorderlists
       amount = fread8(handle);
       if (amount + songbase > MAX_SONGS)
         goto ABORT;
       for (d = 0; d < amount; d++)
       {
-        for (c = 0; c < MAX_CHN; c++)
+        for (c = 0; c < numchannels; c++)
         {
           length = fread8(handle);
           loadsize = length;
@@ -1672,7 +1987,7 @@ void mergesong(void)
       }
       // Read instruments
       amount = fread8(handle);
-      if (amount + instrbase > MAX_INSTR)
+      if (amount + instrbase >= MAX_INSTR)
         goto ABORT;
       for (c = 1; c <= amount; c++)
       {

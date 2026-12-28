@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Arma Cabrita.app (nativo Apple Silicon; basado en GoatTracker 2.76) a partir del binario compilado
-# en goattracker2/linux/goattrk2 y las bibliotecas SDL de Homebrew.
+# en goattracker2/linux/goattrk2 y las bibliotecas SDL de bibliotecas/ (compilar-sdl.sh: macOS 11 o
+# posterior) o, si no están, las de Homebrew (solo para el macOS de esta Mac).
 #
 # Cadena de SDL: goattrk2 -> libSDL-1.2.0 (sdl12-compat)
 #                        -> libSDL2-2.0.0 (sdl2-compat, cargada en ejecución)
@@ -14,11 +15,16 @@ BASE="${0:A:h}"
 APP="$BASE/Cabrita.app"
 BIN="$BASE/goattracker2/linux/goattrk2"
 REC="$BASE/recursos"
-VERSION="0.2"
+VERSION="0.3"
 
 SDL12="$(brew --prefix sdl12-compat)/lib/libSDL-1.2.0.dylib"
 SDL2="$(brew --prefix sdl2-compat)/lib/libSDL2-2.0.0.dylib"
 SDL3="$(brew --prefix sdl3)/lib/libSDL3.dylib"
+if [[ -e "$BASE/bibliotecas/lib/libSDL-1.2.0.dylib" ]]; then
+  SDL12="$BASE/bibliotecas/lib/libSDL-1.2.0.dylib"
+  SDL2="$BASE/bibliotecas/lib/libSDL2-2.0.0.dylib"
+  SDL3="$BASE/bibliotecas/lib/libSDL3.dylib"
+fi
 
 FALLAS=()
 paso() {  # paso "descripción" comando...
@@ -77,6 +83,14 @@ paso "Cabrita -> Frameworks/libSDL-1.2.0.dylib" \
 VIEJA=$(otool -L "$MAC/gt2reloc" | awk '/libSDL-1.2/{print $1}')
 [[ -n "$VIEJA" ]] && paso "gt2reloc -> Frameworks/libSDL-1.2.0.dylib" \
   install_name_tool -change "$VIEJA" "@executable_path/../Frameworks/libSDL-1.2.0.dylib" "$MAC/gt2reloc" 2>/dev/null
+# la ruta a bibliotecas/ solo sirve para correr goattracker2/linux/ sin la app
+for b in Cabrita gt2reloc; do
+  install_name_tool -delete_rpath "@executable_path/../../bibliotecas/lib" "$MAC/$b" 2>/dev/null
+done
+# macOS mínimo: el mayor que pida cualquiera de los archivos (es lo que declara la app)
+MINIMO=$(for b in "$MAC/Cabrita" "$MAC/gt2reloc" "$MAC/cabrita-sid" "$FW"/*.dylib; do
+  otool -l "$b" | awk '/minos/{print $2}'; done | sort -t. -k1,1n -k2,2n | tail -1)
+echo "  macOS mínimo: $MINIMO"
 
 echo "== Info.plist"
 cat > "$APP/Contents/Info.plist" <<EOF
@@ -97,7 +111,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
 	<key>CFBundleVersion</key>		<string>$VERSION</string>
 	<key>CFBundleGetInfoString</key>	<string>Cabrita $VERSION, tracker para el SID (basado en GoatTracker 2.76)</string>
 	<key>NSHumanReadableCopyright</key>	<string>Cabrita © 2026 Esteban Sebastiani. GoatTracker © Lasse Öörni y colaboradores. Licencia GPL v2 o posterior.</string>
-	<key>LSMinimumSystemVersion</key>	<string>11.0</string>
+	<key>LSMinimumSystemVersion</key>	<string>$MINIMO</string>
 	<key>LSArchitecturePriority</key>	<array><string>arm64</string></array>
 	<key>CFBundleDocumentTypes</key>
 	<array>

@@ -7,9 +7,6 @@
 
 #define GFILE_C
 
-#ifdef __WIN32__
-#include <windows.h>
-#endif
 
 #include "goattrk2.h"
 #include "gskin.h"
@@ -52,10 +49,6 @@ int fileselector(char *name, char *path, char *filter, char *title, int filemode
   DIR *dir;
   struct dirent *de;
   struct stat st;
-  #ifdef __WIN32__
-  char drivestr[] = "A:\\";
-  char driveexists[26];
-  #endif
   char cmpbuf[MAX_PATHNAME];
   char tempname[MAX_PATHNAME];
 
@@ -74,14 +67,6 @@ int fileselector(char *name, char *path, char *filter, char *title, int filemode
   if (strlen(path)) chdir(path);
 
   // Scan for all existing drives
-  #ifdef __WIN32__
-  for (c = 0; c < 26; c++)
-  {
-    drivestr[0] = 'A'+c;
-    if (GetDriveType(drivestr) > 1) driveexists[c] = 1;
-    else driveexists[c] = 0;
-  }
-  #endif
 
   // Read new directory
   NEWPATH:
@@ -96,26 +81,9 @@ int fileselector(char *name, char *path, char *filter, char *title, int filemode
       direntry[c].name = NULL;
     }
   }
-  #ifdef __WIN32__
-  // Create drive letters
-  for (c = 0; c < 26; c++)
-  {
-    if (driveexists[c])
-    {
-      drivestr[0] = 'A'+c;
-      direntry[files].name = strdup(drivestr);
-      direntry[files].attribute = 2;
-      files++;
-    }
-  }
-  #endif
 
   // Process directory
-  #ifdef __amigaos__
-  dir = opendir("");
-  #else
   dir = opendir(".");
-  #endif
   if (dir)
   {
     char *filtptr = strstr(filter, "*");
@@ -286,11 +254,7 @@ int fileselector(char *name, char *path, char *filter, char *title, int filemode
       case KEY_BACKSPACE:
       if (!filemode)
       {
-      #ifdef __amigaos__
-        chdir("/");
-      #else
         chdir("..");
-      #endif
         goto NEWPATH;
       }
       break;
@@ -426,11 +390,11 @@ int fileselector(char *name, char *path, char *filter, char *title, int filemode
     if (isplaying()) printstatus();
     for (c = 0; c < VISIBLEFILES+7; c++)
     {
-      printblank(50-(MAX_FILENAME+10)/2, 3+c, MAX_FILENAME+10);
+      printblank(50-(FILESEL_WIDTH+10)/2, 3+c, FILESEL_WIDTH+10);
     }
-    drawbox(50-(MAX_FILENAME+10)/2, 3, 15, MAX_FILENAME+10, VISIBLEFILES+7);
-    printblankc(50-(MAX_FILENAME+10)/2+1, 4, 15+16,MAX_FILENAME+8);
-    printtext(50-(MAX_FILENAME+10)/2+1, 4, 15+16, title);
+    drawbox(50-(FILESEL_WIDTH+10)/2, 3, 15, FILESEL_WIDTH+10, VISIBLEFILES+7);
+    printblankc(50-(FILESEL_WIDTH+10)/2+1, 4, 15+16,FILESEL_WIDTH+8);
+    printtext(50-(FILESEL_WIDTH+10)/2+1, 4, 15+16, title);
 
     for (c = 0; c < VISIBLEFILES; c++)
     {
@@ -458,33 +422,33 @@ int fileselector(char *name, char *path, char *filter, char *title, int filemode
       color = CNORMAL;
       if ((fileview+c) == filepos) color = CEDIT;
       textbuffer[68] = 0;
-      printtext(50-(MAX_FILENAME+10)/2+1, 5+c, color, textbuffer);
-      if ((!filemode) && ((fileview+c) == filepos)) printbg(50-(MAX_FILENAME+10)/2+1, 5+c, cc, 68);
+      printtext(50-(FILESEL_WIDTH+10)/2+1, 5+c, color, textbuffer);
+      if ((!filemode) && ((fileview+c) == filepos)) printbg(50-(FILESEL_WIDTH+10)/2+1, 5+c, cc, 68);
     }
 
-    printtext(50-(MAX_FILENAME+10)/2+1, 6+VISIBLEFILES, 15, "PATH:   ");
+    printtext(50-(FILESEL_WIDTH+10)/2+1, 6+VISIBLEFILES, 15, "PATH:   ");
     sprintf(textbuffer, "%-60s", path);
-    textbuffer[MAX_FILENAME] = 0;
+    textbuffer[FILESEL_WIDTH] = 0;
     color = CNORMAL;
     if (filemode == 1) color = CEDIT;
-    printtext(50-(MAX_FILENAME+10)/2+9, 6+VISIBLEFILES, color, textbuffer);
-    if ((filemode == 1) && (strlen(path) < MAX_FILENAME)) printbg(50-(MAX_FILENAME+10)/2+9+strlen(path), 6+VISIBLEFILES, cc, 1);
+    printtext(50-(FILESEL_WIDTH+10)/2+9, 6+VISIBLEFILES, color, textbuffer);
+    if ((filemode == 1) && (strlen(path) < FILESEL_WIDTH)) printbg(50-(FILESEL_WIDTH+10)/2+9+strlen(path), 6+VISIBLEFILES, cc, 1);
 
-    printtext(50-(MAX_FILENAME+10)/2+1, 7+VISIBLEFILES, 15, "FILTER: ");
+    printtext(50-(FILESEL_WIDTH+10)/2+1, 7+VISIBLEFILES, 15, "FILTER: ");
     sprintf(textbuffer, "%-60s", filter);
-    textbuffer[MAX_FILENAME] = 0;
+    textbuffer[FILESEL_WIDTH] = 0;
     color = CNORMAL;
     if (filemode == 2) color = CEDIT;
-    printtext(50-(MAX_FILENAME+10)/2+9, 7+VISIBLEFILES, color, textbuffer);
-    if (filemode == 2) printbg(50-(MAX_FILENAME+10)/2+9+strlen(filter), 7+VISIBLEFILES, cc, 1);
+    printtext(50-(FILESEL_WIDTH+10)/2+9, 7+VISIBLEFILES, color, textbuffer);
+    if (filemode == 2) printbg(50-(FILESEL_WIDTH+10)/2+9+strlen(filter), 7+VISIBLEFILES, cc, 1);
 
-    printtext(50-(MAX_FILENAME+10)/2+1, 8+VISIBLEFILES, 15, "NAME:   ");
+    printtext(50-(FILESEL_WIDTH+10)/2+1, 8+VISIBLEFILES, 15, "NAME:   ");
     sprintf(textbuffer, "%-60s", name);
-    textbuffer[MAX_FILENAME] = 0;
+    textbuffer[FILESEL_WIDTH] = 0;
     color = CNORMAL;
     if (filemode == 3) color = CEDIT;
-    printtext(50-(MAX_FILENAME+10)/2+9, 8+VISIBLEFILES, color, textbuffer);
-    if (filemode == 3) printbg(50-(MAX_FILENAME+10)/2+9+strlen(name), 8+VISIBLEFILES, cc, 1);
+    printtext(50-(FILESEL_WIDTH+10)/2+9, 8+VISIBLEFILES, color, textbuffer);
+    if (filemode == 3) printbg(50-(FILESEL_WIDTH+10)/2+9+strlen(name), 8+VISIBLEFILES, cc, 1);
 
     if (win_quitted) exitfilesel = 0;
 

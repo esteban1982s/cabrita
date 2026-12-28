@@ -9,7 +9,7 @@
 # No corta ante un error: sigue y al final lista lo que falló.
 
 BASE="${0:A:h}"
-VERSION="0.2"
+VERSION="0.3"
 DIST="$BASE/distribucion"
 NOMBRE="cabrita-$VERSION-fuente"
 DEST="$DIST/$NOMBRE"
@@ -33,10 +33,12 @@ echo "== Copiando el código"
 paso "goattracker2 (sin binarios ni objetos)" rsync -a \
   --exclude '.git' --exclude '.DS_Store' --exclude '__MACOSX' \
   --exclude '*.o' --exclude '*.bak*' --exclude 'linux/*' \
+  --exclude '/src/bme/dat2inc' --exclude '/src/bme/datafile' \
   "$BASE/goattracker2/" "$DEST/goattracker2/"
 mkdir -p "$DEST/goattracker2/linux"
 [[ -e "$BASE/goattracker2/linux/goattracker.1" ]] && cp "$BASE/goattracker2/linux/goattracker.1" "$DEST/goattracker2/linux/"
-paso "scripts" cp "$BASE/empaquetar-app.sh" "$BASE/empaquetar-dmg.sh" "$BASE/preparar-fuente.sh" "$DEST/"
+paso "scripts" cp "$BASE/empaquetar-app.sh" "$BASE/empaquetar-dmg.sh" "$BASE/preparar-fuente.sh" \
+  "$BASE/compilar-sdl.sh" "$DEST/"
 paso "README, CAMBIOS, .gitignore" cp "$BASE/README.md" "$BASE/CAMBIOS.md" "$BASE/.gitignore" "$DEST/"
 mkdir -p "$DEST/recursos" "$DEST/herramientas"
 paso "recursos" cp "$BASE/recursos/cabrita.svg" "$BASE/recursos/cabrita.icns" "$BASE/recursos/AVISO.txt" "$DEST/recursos/"

@@ -44,6 +44,11 @@ unsigned char filtertype = 0;
 unsigned char filtercutoff = 0;
 unsigned char filtertime = 0;
 unsigned char filterptr = 0;
+unsigned char filter2ctrl = 0;
+unsigned char filter2type = 0;
+unsigned char filter2cutoff = 0;
+unsigned char filter2time = 0;
+unsigned char filter2ptr = 0;
 unsigned char funktable[2];
 unsigned char masterfader = 0x0f;
 static int findecancion = 0;   // Cabrita: el freno lo pidió el final de la canción, no el usuario
@@ -63,8 +68,8 @@ void initchannels(void)
 
   for (c = 0; c < MAX_CHN; c++)
   {
-    chn[c].trans = 0;
-    chn[c].instr = 1;
+  	chn[c].trans = 0;
+  	chn[c].instr = 1;
     if (editorInfo.multiplier)
       cptr->tempo = 6* editorInfo.multiplier-1;
     else
@@ -134,8 +139,16 @@ void playtestnote(int note, int ins, int chnnum)
     chn[chnnum].gate = 0xfe; // Keyoff
     if (!(instr[ins].gatetimer & 0x80))
     {
-      sidreg[0x5+chnnum*7] = editorInfo.adparam>>8; // Hardrestart
-      sidreg[0x6+chnnum*7] = editorInfo.adparam&0xff;
+      if (chnnum < 3)
+      {
+        sidreg[0x5+chnnum*7] = editorInfo.adparam>>8; // Hardrestart
+        sidreg[0x6+chnnum*7] = editorInfo.adparam&0xff;
+      }
+      else
+      {
+        sidreg2[0x5+(chnnum-3)*7] = editorInfo.adparam>>8; // Hardrestart (segundo SID)
+        sidreg2[0x6+(chnnum-3)*7] = editorInfo.adparam&0xff;
+      }
     }
   }
 
@@ -153,9 +166,85 @@ void releasenote(int chnnum)
   chn[chnnum].gate = 0xfe;
 }
 
+// Cabrita: mute (M) and solo (S) are two states of each channel. Solos add up: with one or
+// more channels in solo only those sound; with none, all sound. A muted channel never
+// sounds, in solo or not. Putting a channel in solo takes its mute away (S is "I want to
+// hear this one"); muting does not touch the solos.
 void mutechannel(int chnnum)
 {
+  if ((chnnum < 0) || (chnnum >= numchannels)) return;
   chn[chnnum].mute ^= 1;
+}
+
+int issolo(int chnnum)
+{
+  if ((chnnum < 0) || (chnnum >= numchannels)) return 0;
+  return chn[chnnum].solo;
+}
+
+int anymute(void)
+{
+  int c;
+  for (c = 0; c < numchannels; c++)
+    if (chn[c].mute) return 1;
+  return 0;
+}
+
+int anysolo(void)
+{
+  int c;
+  for (c = 0; c < numchannels; c++)
+    if (chn[c].solo) return 1;
+  return 0;
+}
+
+// Cabrita: the channel does not sound: it is muted, or other channels are in solo and it is not
+int issilent(int chnnum)
+{
+  if ((chnnum < 0) || (chnnum >= numchannels)) return 0;
+  if (chn[chnnum].mute) return 1;
+  if (chn[chnnum].solo) return 0;
+  return anysolo();
+}
+
+// Cabrita: the S button: puts the channel in solo, or takes it out. The other solos stay
+void solochannel(int chnnum)
+{
+  if ((chnnum < 0) || (chnnum >= numchannels)) return;
+  chn[chnnum].solo ^= 1;
+  if (chn[chnnum].solo) chn[chnnum].mute = 0;
+}
+
+// Cabrita: the general M button: with any channel muted, none is muted any more; with none,
+// all are muted
+void muteall(void)
+{
+  int c, any = anymute();
+  for (c = 0; c < numchannels; c++) chn[c].mute = !any;
+}
+
+// Cabrita: the general S button: with channels in solo, takes all the solos away and remembers
+// them; with none, puts back the ones it took away (as the S button would: without their mute)
+void soloall(void)
+{
+  int c;
+  if (anysolo())
+  {
+    for (c = 0; c < MAX_CHN; c++)
+    {
+      chn[c].solowas = (c < numchannels) ? chn[c].solo : 0;
+      chn[c].solo = 0;
+    }
+  }
+  else
+  {
+    for (c = 0; c < numchannels; c++)
+      if (chn[c].solowas)
+      {
+        chn[c].solo = 1;
+        chn[c].mute = 0;
+      }
+  }
 }
 
 int isplaying(void)
@@ -178,19 +267,21 @@ void playroutine(void)
 
     // Cabrita: al frenar solo porque la canción terminó, el ruteo del filtro queda
     // como estaba; cambiarlo en silencio mueve la continua del 6581 y suena un chasquido.
-    if (!((songinit == PLAY_STOP) && findecancion)) filterctrl = 0;
+    if (!((songinit == PLAY_STOP) && findecancion)) { filterctrl = 0; filter2ctrl = 0; }
     findecancion = 0;
     filterptr = 0;
+    filter2ptr = 0;
 
     resettime();
 
     if ((songinit == 0x02) || (songinit == 0x03))
     {
-      if ((editorUndoInfo.editorInfo[0].espos >= songlen[psnum][0]) || (editorUndoInfo.editorInfo[1].espos >= songlen[psnum][1]) || (editorUndoInfo.editorInfo[2].espos >= songlen[psnum][2]))
-         songinit = 0x01;
+      for (c = 0; c < numchannels; c++)
+        if (editorUndoInfo.editorInfo[c].espos >= songlen[psnum][c])
+          songinit = 0x01;
     }
 
-    for (c = 0; c < MAX_CHN; c++)
+    for (c = 0; c < numchannels; c++)
     {
       cptr->songptr = 0;
       cptr->command = 0;
@@ -225,8 +316,8 @@ void playroutine(void)
           funktable[1] = 6-1;
           cptr->tempo = 6-1;
         }
-        if ((instr[MAX_INSTR-1].ad >= 2) && (!(instr[MAX_INSTR-1].ptr[WTBL])))
-          cptr->tempo = instr[MAX_INSTR-1].ad - 1;
+        if ((instr[TEMPO_INSTR].ad >= 2) && (!(instr[TEMPO_INSTR].ptr[WTBL])))
+          cptr->tempo = instr[TEMPO_INSTR].ad - 1;
         cptr->trans = 0;
         cptr->instr = 1;
         sequencer(c, cptr);
@@ -251,7 +342,7 @@ void playroutine(void)
       songinit = 0;
     else
       songinit = PLAY_STOPPED;
-    if ((!songlen[psnum][0]) || (!songlen[psnum][1]) || (!songlen[psnum][2]))
+    if (!songhasdata(psnum))
       songinit = PLAY_STOPPED; // Zero length song
 
     startpattpos = 0;
@@ -309,7 +400,59 @@ void playroutine(void)
     sidreg[0x17] = filterctrl;
     sidreg[0x18] = filtertype | masterfader;
 
-    for (c = 0; c < MAX_CHN; c++)
+    if (filter2ptr)
+    {
+      // Filter jump
+      if (ltable[FTBL][filter2ptr-1] == 0xff)
+      {
+        filter2ptr = rtable[FTBL][filter2ptr-1];
+        if (!filter2ptr) goto FILTER2STOP;
+      }
+
+      if (!filter2time)
+      {
+        // Filter set
+        if (ltable[FTBL][filter2ptr-1] >= 0x80)
+        {
+          filter2type = ltable[FTBL][filter2ptr-1] & 0x70;
+          filter2ctrl = rtable[FTBL][filter2ptr-1];
+          filter2ptr++;
+          // Can be combined with cutoff set
+          if (ltable[FTBL][filter2ptr-1] == 0x00)
+          {
+            filter2cutoff = rtable[FTBL][filter2ptr-1];
+            filter2ptr++;
+          }
+        }
+        else
+        {
+          // New modulation step
+          if (ltable[FTBL][filter2ptr-1])
+            filter2time = ltable[FTBL][filter2ptr-1];
+          else
+          {
+            // Cutoff set
+            filter2cutoff = rtable[FTBL][filter2ptr-1];
+            filter2ptr++;
+          }
+        }
+      }
+      // Filter modulation
+      if (filter2time)
+      {
+        filter2cutoff += rtable[FTBL][filter2ptr-1];
+        filter2time--;
+        if (!filter2time) filter2ptr++;
+      }
+    }
+
+    FILTER2STOP:
+    sidreg2[0x15] = 0x00;
+    sidreg2[0x16] = filter2cutoff;
+    sidreg2[0x17] = filter2ctrl;
+    sidreg2[0x18] = filter2type | masterfader;
+
+    for (c = 0; c < numchannels; c++)
     {
       iptr = &instr[cptr->instr];
 
@@ -393,17 +536,39 @@ void playroutine(void)
           }
           if (iptr->ptr[FTBL])
           {
-            filterptr = iptr->ptr[FTBL];
-            filtertime = 0;
-            if (filterptr)
+            if (c < 3)
             {
-              // Stop the song in case of jumping into a jump
-              if (ltable[FTBL][filterptr-1] == 0xff)
-                stopsong();
+              filterptr = iptr->ptr[FTBL];
+              filtertime = 0;
+              if (filterptr)
+              {
+                // Stop the song in case of jumping into a jump
+                if (ltable[FTBL][filterptr-1] == 0xff)
+                  stopsong();
+              }
+            }
+            else
+            {
+              filter2ptr = iptr->ptr[FTBL];
+              filter2time = 0;
+              if (filter2ptr)
+              {
+                // Stop the song in case of jumping into a jump
+                if (ltable[FTBL][filter2ptr-1] == 0xff)
+                  stopsong();
+              }
             }
           }
-          sidreg[0x5+7*c] = iptr->ad;
-          sidreg[0x6+7*c] = iptr->sr;
+          if (c < 3)
+          {
+            sidreg[0x5+7*c] = iptr->ad;
+            sidreg[0x6+7*c] = iptr->sr;
+          }
+          else
+          {
+            sidreg2[0x5+7*(c-3)] = iptr->ad;
+            sidreg2[0x6+7*(c-3)] = iptr->sr;
+          }
         }
       }
 
@@ -430,11 +595,17 @@ void playroutine(void)
         break;
 
         case CMD_SETAD:
-        sidreg[0x5+7*c] = cptr->newcmddata;
+        if (c < 3)
+          sidreg[0x5+7*c] = cptr->newcmddata;
+        else
+          sidreg2[0x5+7*(c-3)] = cptr->newcmddata;
         break;
 
         case CMD_SETSR:
-        sidreg[0x6+7*c] = cptr->newcmddata;
+        if (c < 3)
+          sidreg[0x6+7*c] = cptr->newcmddata;
+        else
+          sidreg2[0x6+7*(c-3)] = cptr->newcmddata;
         break;
 
         case CMD_SETWAVE:
@@ -464,23 +635,48 @@ void playroutine(void)
         break;
 
         case CMD_SETFILTERPTR:
-        filterptr = cptr->newcmddata;
-        filtertime = 0;
-        if (filterptr)
+        if (c < 3)
         {
-          // Stop the song in case of jumping into a jump
-          if (ltable[FTBL][filterptr-1] == 0xff)
-            stopsong();
+          filterptr = cptr->newcmddata;
+          filtertime = 0;
+          if (filterptr)
+          {
+            // Stop the song in case of jumping into a jump
+            if (ltable[FTBL][filterptr-1] == 0xff)
+              stopsong();
+          }
+        }
+        else
+        {
+          filter2ptr = cptr->newcmddata;
+          filter2time = 0;
+          if (filter2ptr)
+          {
+            // Stop the song in case of jumping into a jump
+            if (ltable[FTBL][filter2ptr-1] == 0xff)
+              stopsong();
+          }
         }
         break;
 
         case CMD_SETFILTERCTRL:
-        filterctrl = cptr->newcmddata;
-        if (!filterctrl) filterptr = 0;
+        if (c < 3)
+        {
+          filterctrl = cptr->newcmddata;
+          if (!filterctrl) filterptr = 0;
+        }
+        else
+        {
+          filter2ctrl = cptr->newcmddata;
+          if (!filter2ctrl) filter2ptr = 0;
+        }
         break;
 
         case CMD_SETFILTERCUTOFF:
-        filtercutoff = cptr->newcmddata;
+        if (c < 3)
+          filtercutoff = cptr->newcmddata;
+        else
+          filter2cutoff = cptr->newcmddata;
         break;
 
         case CMD_SETMASTERVOL:
@@ -494,9 +690,11 @@ void playroutine(void)
           funktable[0] = ltable[STBL][cptr->newcmddata-1]-1;
           funktable[1] = rtable[STBL][cptr->newcmddata-1]-1;
         }
-        chn[0].tempo = 0;
-        chn[1].tempo = 0;
-        chn[2].tempo = 0;
+        {
+          int d;
+          for (d = 0; d < MAX_CHN; d++)
+            chn[d].tempo = 0;
+        }
         break;
 
         case CMD_SETTEMPO:
@@ -508,9 +706,9 @@ void playroutine(void)
             cptr->tempo = newtempo;
           else
           {
-            chn[0].tempo = newtempo;
-            chn[1].tempo = newtempo;
-            chn[2].tempo = newtempo;
+            int d;
+            for (d = 0; d < MAX_CHN; d++)
+              chn[d].tempo = newtempo;
           }
         }
         break;
@@ -529,21 +727,21 @@ void playroutine(void)
 
         if (wave > WAVELASTDELAY)
         {
-          // Normal waveform values
-          if (wave < WAVESILENT) cptr->wave = wave;
+        	// Normal waveform values
+        	if (wave < WAVESILENT) cptr->wave = wave;
           // Values without waveform selected
           if ((wave >= WAVESILENT) && (wave <= WAVELASTSILENT)) cptr->wave = wave & 0xf;
           // Command execution from wavetable
           if ((wave >= WAVECMD) && (wave <= WAVELASTCMD))
           {
-            unsigned char param = rtable[WTBL][cptr->ptr[WTBL]-1];
-            switch (wave & 0xf)
-            {
-              case CMD_DONOTHING:
-              case CMD_SETWAVEPTR:
-              case CMD_FUNKTEMPO:
-              stopsong();
-              break;
+          	unsigned char param = rtable[WTBL][cptr->ptr[WTBL]-1];
+          	switch (wave & 0xf)
+          	{
+          		case CMD_DONOTHING:
+          		case CMD_SETWAVEPTR:
+          		case CMD_FUNKTEMPO:
+          		stopsong();
+          		break;
 
               case CMD_PORTAUP:
               {
@@ -557,7 +755,7 @@ void playroutine(void)
                   speed = freqtbllo[cptr->lastnote + 1] | (freqtblhi[cptr->lastnote + 1] << 8);
                   speed -= freqtbllo[cptr->lastnote] | (freqtblhi[cptr->lastnote] << 8);
                   speed >>= rtable[STBL][param-1];
-                }
+                }                
                 cptr->freq += speed;
               }
               break;
@@ -649,11 +847,17 @@ void playroutine(void)
               break;
 
               case CMD_SETAD:
-              sidreg[0x5+7*c] = param;
+              if (c < 3)
+                sidreg[0x5+7*c] = param;
+              else
+                sidreg2[0x5+7*(c-3)] = param;
               break;
 
               case CMD_SETSR:
-              sidreg[0x6+7*c] = param;;
+              if (c < 3)
+                sidreg[0x6+7*c] = param;
+              else
+                sidreg2[0x6+7*(c-3)] = param;
               break;
 
               case CMD_SETWAVE:
@@ -672,23 +876,48 @@ void playroutine(void)
               break;
 
               case CMD_SETFILTERPTR:
-              filterptr = param;
-              filtertime = 0;
-              if (filterptr)
+              if (c < 3)
               {
-                // Stop the song in case of jumping into a jump
-                if (ltable[FTBL][filterptr-1] == 0xff)
-                stopsong();
+                filterptr = param;
+                filtertime = 0;
+                if (filterptr)
+                {
+                  // Stop the song in case of jumping into a jump
+                  if (ltable[FTBL][filterptr-1] == 0xff)
+                  stopsong();
+                }
+              }
+              else
+              {
+                filter2ptr = param;
+                filter2time = 0;
+                if (filter2ptr)
+                {
+                  // Stop the song in case of jumping into a jump
+                  if (ltable[FTBL][filter2ptr-1] == 0xff)
+                  stopsong();
+                }
               }
               break;
 
               case CMD_SETFILTERCTRL:
-              filterctrl = param;
-              if (!filterctrl) filterptr = 0;
+              if (c < 3)
+              {
+                filterctrl = param;
+                if (!filterctrl) filterptr = 0;
+              }
+              else
+              {
+                filter2ctrl = param;
+                if (!filter2ctrl) filter2ptr = 0;
+              }
               break;
 
               case CMD_SETFILTERCUTOFF:
-              filtercutoff = param;
+              if (c < 3)
+                filtercutoff = param;
+              else
+                filter2cutoff = param;
               break;
 
               case CMD_SETMASTERVOL:
@@ -934,23 +1163,47 @@ void playroutine(void)
               cptr->gate = 0xfe;
               if (!(instr[cptr->instr].gatetimer & 0x80))
               {
-                sidreg[0x5+7*c] = editorInfo.adparam>>8;
-                sidreg[0x6+7*c] = editorInfo.adparam&0xff;
+                if (c < 3)
+                {
+                  sidreg[0x5+7*c] = editorInfo.adparam>>8;
+                  sidreg[0x6+7*c] = editorInfo.adparam&0xff;
+                }
+                else
+                {
+                  sidreg2[0x5+7*(c-3)] = editorInfo.adparam>>8;
+                  sidreg2[0x6+7*(c-3)] = editorInfo.adparam&0xff;
+                }
               }
             }
           }
         }
       }
       NEXTCHN:
-      if (cptr->mute)
-        sidreg[0x4+7*c] = cptr->wave = 0x08;
+      if (issilent(c))    // Cabrita: muted, or left out by the solo of other channels
+      {
+        if (c < 3)
+          sidreg[0x4+7*c] = cptr->wave = 0x08;
+        else
+          sidreg2[0x4+7*(c-3)] = cptr->wave = 0x08;
+      }
       else
       {
-        sidreg[0x0+7*c] = cptr->freq & 0xff;
-        sidreg[0x1+7*c] = cptr->freq >> 8;
-        sidreg[0x2+7*c] = cptr->pulse & 0xfe;
-        sidreg[0x3+7*c] = cptr->pulse >> 8;
-        sidreg[0x4+7*c] = cptr->wave & cptr->gate;
+        if (c < 3)
+        {
+          sidreg[0x0+7*c] = cptr->freq & 0xff;
+          sidreg[0x1+7*c] = cptr->freq >> 8;
+          sidreg[0x2+7*c] = cptr->pulse & 0xfe;
+          sidreg[0x3+7*c] = cptr->pulse >> 8;
+          sidreg[0x4+7*c] = cptr->wave & cptr->gate;
+        }
+        else
+        {
+          sidreg2[0x0+7*(c-3)] = cptr->freq & 0xff;
+          sidreg2[0x1+7*(c-3)] = cptr->freq >> 8;
+          sidreg2[0x2+7*(c-3)] = cptr->pulse & 0xfe;
+          sidreg2[0x3+7*(c-3)] = cptr->pulse >> 8;
+          sidreg2[0x4+7*(c-3)] = cptr->wave & cptr->gate;
+        }
       }
       cptr++;
     }
@@ -959,7 +1212,8 @@ void playroutine(void)
 }
 
 // Cabrita: el canal termina en un patrón de silencio que se repite solo
-// (el RST apunta a la última entrada y ese patrón no tiene notas ni comandos).
+// (el RST apunta a la última entrada y ese patrón no tiene notas ni comandos, salvo los que
+// detienen una tabla: 800, 900 y A00, que no suenan y dejan quieto el estado del reproductor).
 static int finalsilencioso(int c)
 {
   int len = songlen[psnum][c];
@@ -971,8 +1225,10 @@ static int finalsilencioso(int c)
   for (r = 0; r < pattlen[p]; r++)
   {
     unsigned char n = pattern[p][r*4];
+    unsigned char cmd = pattern[p][r*4+2];
     if ((n != REST) && (n != KEYOFF)) return 0;
-    if (pattern[p][r*4+2]) return 0;
+    if (cmd && !(((cmd == CMD_SETWAVEPTR) || (cmd == CMD_SETPULSEPTR) || (cmd == CMD_SETFILTERPTR)) &&
+                 (pattern[p][r*4+3] == 0))) return 0;
   }
   return 1;
 }
@@ -989,7 +1245,7 @@ void sequencer(int c, CHN *cptr)
       // Cabrita: si los tres canales ya están en su silencio final, la canción
       // terminó: frenar en lugar de repetir el silencio para siempre.
       int d, fin = 1;
-      for (d = 0; d < MAX_CHN; d++)
+      for (d = 0; d < numchannels; d++)
         if (!finalsilencioso(d) || (chn[d].songptr < songlen[psnum][d])) fin = 0;
       if (fin)
       {

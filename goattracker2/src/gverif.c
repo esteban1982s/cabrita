@@ -20,6 +20,7 @@ typedef struct
   long cyc;          // cycles since the call started
   long base;         // absolute cycle of the call
   int sidbase;
+  int sidbase2;      // Cabrita: segundo SID (0 = no hay)
   verif_writefn onwrite;
   void *user;
   long nwrites;
@@ -34,6 +35,11 @@ static inline void wr(CPU *c, uint16_t a, uint8_t v)
   {
     c->nwrites++;
     if (c->onwrite) c->onwrite(c->user, c->base + c->cyc, a & 0x1f, v);
+  }
+  else if (c->sidbase2 && (a & 0xffe0) == c->sidbase2 && (a & 0x1f) < 25)
+  {
+    c->nwrites++;
+    if (c->onwrite) c->onwrite(c->user, c->base + c->cyc, 0x20 | (a & 0x1f), v);
   }
   c->mem[a] = v;
 }
@@ -258,6 +264,15 @@ typedef struct
   long pendframe;
 } ENV;
 
+// Cabrita: one located delayed attack (voice, frame of the gate-on)
+static void addevent(VERIFRESULT *r, int ch, char kind, long cycle)
+{
+  if (r->nev >= VERIF_MAXEV) return;
+  long f = r->cpf ? (cycle - r->initcycles) / r->cpf : 0;
+  r->evvoice[r->nev] = ch; r->evkind[r->nev] = kind; r->evframe[r->nev] = f < 0 ? 0 : f;
+  r->nev++;
+}
+
 typedef struct { VERIFRESULT *r; double cpfsec; } ENVCTX;
 
 static void env_init(ENV *e)
@@ -297,6 +312,7 @@ static void env_clock(ENV *e, long now, int ch, VERIFRESULT *r)
           {
             if (r->nfirstlate[ch] < 4) r->firstlate[ch][r->nfirstlate[ch]++] = (double)e->pend / r->clock;
             r->late[ch]++;
+            addevent(r, ch, 'd', e->pend);
           }
           e->pend = -1;
         }
@@ -345,7 +361,8 @@ static void env_write(ENV *e, int reg, int v, long now)
 
 typedef struct
 {
-  ENV env[3];
+  ENV env[6];
+  int voices;
   VERIFRESULT *r;
   verif_writefn onwrite;
   void *user;
@@ -354,8 +371,9 @@ typedef struct
 static void onwrite(void *u, long cycle, int reg, int v)
 {
   WCTX *w = (WCTX *)u;
-  for (int ch = 0; ch < 3; ch++) env_clock(&w->env[ch], cycle, ch, w->r);
+  for (int ch = 0; ch < w->voices; ch++) env_clock(&w->env[ch], cycle, ch, w->r);
   if (reg < 21) env_write(&w->env[reg / 7], reg % 7, v, cycle);
+  else if (reg >= 0x20 && reg < 0x20 + 21) env_write(&w->env[3 + (reg - 0x20) / 7], (reg - 0x20) % 7, v, cycle);
   if (w->onwrite) w->onwrite(w->user, cycle, reg, v);
 }
 
@@ -403,13 +421,23 @@ int verif_sid(const unsigned char *d, int len, double maxseconds, VERIFRESULT *r
   r->model8580 = ((r->flags >> 4) & 3) == 2;
   r->clock = r->ntsc ? 1022727 : 985248;
   r->sidaddr = 0xd400;
+  // Cabrita: PSID v3, segundo SID en $Dxx0 (byte $7A), $D420–$D7E0 o $DE00–$DFE0
+  r->sid2addr = 0;
+  if (r->version >= 3 && len > 0x7a && d[0x7a])
+  {
+    int a2 = 0xd000 | (d[0x7a] << 4);
+    if ((a2 >= 0xd420 && a2 < 0xd800) || (a2 >= 0xde00)) r->sid2addr = a2;
+  }
+  r->voices = r->sid2addr ? 6 : 3;
 
   CPU *c = calloc(1, sizeof(CPU));
   WCTX *w = calloc(1, sizeof(WCTX));
   if (r->loadaddr + blen > 65536) blen = 65536 - r->loadaddr;
   memcpy(c->mem + r->loadaddr, body, blen);
   c->sidbase = 0xd400;
-  for (int ch = 0; ch < 3; ch++) env_init(&w->env[ch]);
+  c->sidbase2 = r->sid2addr;
+  w->voices = r->voices;
+  for (int ch = 0; ch < 6; ch++) env_init(&w->env[ch]);
   w->r = r; w->onwrite = userwrite; w->user = user;
   c->onwrite = onwrite; c->user = w;
 
@@ -447,7 +475,7 @@ int verif_sid(const unsigned char *d, int len, double maxseconds, VERIFRESULT *r
   }
   r->frames = total;
   long end = total * r->cpf + r->initcycles;
-  for (int ch = 0; ch < 3; ch++) env_clock(&w->env[ch], end, ch, r);
+  for (int ch = 0; ch < r->voices; ch++) env_clock(&w->env[ch], end, ch, r);
   if (total)
   {
     r->avgcycles = sum / total;
@@ -457,7 +485,7 @@ int verif_sid(const unsigned char *d, int len, double maxseconds, VERIFRESULT *r
   }
   // a loop is silent if no gate is on at its end and all envelopes have died out
   r->silentend = r->loopend >= 0;
-  for (int ch = 0; ch < 3; ch++) if (w->env[ch].gate || w->env[ch].env) r->silentend = 0;
+  for (int ch = 0; ch < r->voices; ch++) if (w->env[ch].gate || w->env[ch].env) r->silentend = 0;
   free(cyc); free(hk); free(hv); free(c); free(w);
   return r->error == 0;
 }

@@ -21,13 +21,11 @@
 
 #define GOATTRK2_C
 
-#ifdef __WIN32__
-#include <windows.h>
-#endif
 
 #include "goattrk2.h"
 #include "gcabrita.h"
 #include "gskin.h"
+#include "grecover.h"
 #include "bme.h"
 
 int menu = 0;
@@ -37,11 +35,14 @@ int followplay = 0;
 int gcmdline = 0;      // Cabrita: -G given on the command line (classic tuning)
 void cabrita_settingschanged(void);
 void do_sound_init();
+void toggle_interpolation_mode();
 void cabrita_openfile(const char *path);
 extern int cabrita_lastplay;
 int cabrita_toolaction(int a);
 static void applymousecycle(int d);
 int cabrita_savecopy(const char *dir, const char *name);
+int cabrita_savesong(int asname);
+int cabrita_confirmdiscard(int quitting);
 int cabrita_settempo(int a, int b);
 int hexnybble = -1;
 int stepsize = 4;
@@ -50,6 +51,7 @@ int defaultpatternlength = 64;
 int cursorflash = 0;
 int cursorcolortable[] = { 1,2,7,2 };
 int exitprogram = 0;
+static int discarded = 0;         // Cabrita: the user chose to quit without saving
 //int eacolumn = 0;
 int eamode = 0;
 
@@ -64,6 +66,7 @@ int playeradr = 0x1000;
 //unsigned ntsc = 0;
 unsigned patterndispmode = 0;
 unsigned sidaddress = 0xd400;
+unsigned sid2address = 0xd500;   // Cabrita: segundo SID de los proyectos de 6 voces (-L con 8 cifras: SID2SID1)
 //unsigned finevibrato = 1;
 //unsigned optimizepulse = 1;
 //unsigned optimizerealtime = 1;
@@ -71,13 +74,22 @@ unsigned customclockrate = 0;
 //unsigned usefinevib = 0;
 unsigned b = DEFAULTBUF;
 unsigned mr = DEFAULTMIXRATE;
+static int mrgiven = 0;   // Cabrita: -M was given on the command line
+static int bgiven = 0;    // Cabrita: -B was given on the command line
 unsigned writer = 0;
-unsigned hardsid = 0;
-unsigned catweasel = 0;
-unsigned interpolate = 3;
+// Cabrita: HardSID and CatWeasel output was removed (no macOS drivers). The four values stay
+// in the configuration file, read and written back, so its layout is still GoatTracker's.
+static unsigned cfg_hardsid = 0;
+static unsigned cfg_catweasel = 0;
+unsigned interpolate = 5;        // Cabrita: the current reSIDfp engine (it was 3, reSID-fp)
+// Cabrita: number of the set of defaults the configuration file was written with, kept in a
+// comment line of the file (";Cabrita defaults: n") so GoatTracker's layout does not change.
+// 2 = the default engine is reSIDfp. A file without it comes from an earlier version.
+#define CFG_DEFAULTS 2
+static int cfg_defaults = 0;
 unsigned residdelay = 0;
-unsigned hardsidbufinteractive = 20;
-unsigned hardsidbufplayback = 400;
+static unsigned cfg_hardsidbufinteractive = 20;
+static unsigned cfg_hardsidbufplayback = 400;
 float basepitch = 0.0f;
 float equaldivisionsperoctave = 12.0f;
 int tuningcount = 0;
@@ -101,7 +113,7 @@ char specialnotenames[186];
 char scalatuningfilepath[MAX_PATHNAME];
 char tuningname[64];
 
-char textbuffer[MAX_PATHNAME];
+char textbuffer[MAX_TEXTBUFFER];
 
 unsigned char hexkeytbl[] = { '0', '1', '2', '3', '4', '5', '6', '7',
   '8', '9', 'a', 'b', 'c', 'd', 'e', 'f' };
@@ -113,13 +125,11 @@ char* usage[] = {
 	"Options:",
 	"-Axx Set ADSR parameter for hardrestart in hex. DEFAULT=0F00",
 	"-Bxx Set sound buffer length in milliseconds DEFAULT=100",
-	"-Cxx Use CatWeasel MK3 PCI SID (0 = off, 1 = on)",
 	"-Dxx Pattern row display (0 = decimal, 1 = hex, 2 = decimal w/dots, 3 = hex w/dots)",
 	"-Exx Set emulated SID model (0 = 6581 1 = 8580) DEFAULT=8580",
 	"-Fxx Set custom SID clock cycles per second (0 = use PAL/NTSC default)",
 	"-Gxx Set pitch of A-4 in Hz (0 = use default frequencytable, close to 440Hz)",
-	"-Hxx Use HardSID (0 = off, 1 = HardSID ID0 2 = HardSID ID1 etc.)",
-	"-Ixx Set reSID interpolation (0 = off, 1 = on, 2 = distortion, 3 = distortion & on) DEFAULT=3",
+	"-Ixx Set reSID interpolation (0 = off, 1 = on, 2 = distortion, 3 = distortion & on, 4 = reSIDfp, 5 = reSIDfp & on) DEFAULT=5",
 	"-Jxx Set special note names (2 chars for every note in an octave/cycle, e.g. C-DbD-EbE-F-GbG-AbA-BbB-)",
 	"-Kxx Note-entry mode (0 = Protracker, 1 = DMC, 2 = Janko) DEFAULT=Protracker",
 	"-Lxx SID memory location in hex. DEFAULT=D400",
@@ -128,8 +138,6 @@ char* usage[] = {
 	"-Qxx Set equal divisions per octave (12 = default, 8.2019143 = Bohlen-Pierce)",
 	"-Rxx Set realtime-effect optimization/skipping (0 = off, 1 = on) DEFAULT=on",
 	"-Sxx Set speed multiplier (0 for 25Hz, 1 for 1x, 2 for 2x etc.)",
-	"-Txx Set HardSID interactive mode sound buffer length in milliseconds DEFAULT=20, max.buffering=0",
-	"-Uxx Set HardSID playback mode sound buffer length in milliseconds DEFAULT=400, max.buffering=0",
 	"-Vxx Set finevibrato conversion (0 = off, 1 = on) DEFAULT=on",
 	"-Xxx Set window type (0 = window, 1 = fullscreen) DEFAULT=window",
 	"-Yxx Path to a Scala tuning file .scl",
@@ -180,25 +188,20 @@ int main(int argc, char **argv)
 	io_openlinkeddatafile(datafile);
 
 	// Load configuration
-#ifdef __WIN32__
-	GetModuleFileName(NULL, filename, MAX_PATHNAME);
-	filename[strlen(filename) - 3] = 'c';
-	filename[strlen(filename) - 2] = 'f';
-	filename[strlen(filename) - 1] = 'g';
-#elif __amigaos__
-	strcpy(filename, "PROGDIR:goattrk2.cfg");
-#else
 	strcpy(filename, getenv("HOME"));
 	strcat(filename, "/.goattrk/goattrk2.cfg");
-#endif
 	specialnotenames[0] = 0;
 	scalatuningfilepath[0] = 0;
 	configfile = fopen(filename, "rt");
 	if (configfile)
 	{
+		// Cabrita: which set of defaults wrote this file (a comment line; see CFG_DEFAULTS)
+		while (fgets(configbuf, MAX_PATHNAME, configfile))
+			sscanf(configbuf, ";Cabrita defaults: %d", &cfg_defaults);
+		rewind(configfile);
 		getparam(configfile, &b);
 		getparam(configfile, &mr);
-		getparam(configfile, &hardsid);
+		getparam(configfile, &cfg_hardsid);
 		getparam(configfile, &editorInfo.sidmodel);
 		getparam(configfile, &editorInfo.ntsc);
 		getparam(configfile, (unsigned *)&fileformat);
@@ -208,7 +211,7 @@ int main(int argc, char **argv)
 		getparam(configfile, &keypreset);
 		getparam(configfile, (unsigned *)&stepsize);
 		getparam(configfile, &editorInfo.multiplier);
-		getparam(configfile, &catweasel);
+		getparam(configfile, &cfg_catweasel);
 		getparam(configfile, &editorInfo.adparam);
 		getparam(configfile, &interpolate);
 		getparam(configfile, &patterndispmode);
@@ -218,8 +221,8 @@ int main(int argc, char **argv)
 		getparam(configfile, &editorInfo.optimizerealtime);
 		getparam(configfile, &residdelay);
 		getparam(configfile, &customclockrate);
-		getparam(configfile, &hardsidbufinteractive);
-		getparam(configfile, &hardsidbufplayback);
+		getparam(configfile, &cfg_hardsidbufinteractive);
+		getparam(configfile, &cfg_hardsidbufplayback);
 		getfloatparam(configfile, &filterparams.distortionrate);
 		getfloatparam(configfile, &filterparams.distortionpoint);
 		getfloatparam(configfile, &filterparams.distortioncfthreshold);
@@ -237,6 +240,10 @@ int main(int argc, char **argv)
 		getstringparam(configfile, specialnotenames);
 		getstringparam(configfile, scalatuningfilepath);
 		fclose(configfile);
+		// Cabrita: a configuration saved when the default engine was reSID-fp (3) moves once to
+		// the new default, reSIDfp (5). Any other value was chosen by hand and stays; from here on
+		// the file carries the mark, so going back to FP in the editor is kept.
+		if ((cfg_defaults < 2) && (interpolate == 3)) interpolate = 5;
 	}
 
 	// Init pathnames
@@ -245,11 +252,7 @@ int main(int argc, char **argv)
 	// Scan command line
 	for (c = 1; c < argc; c++)
 	{
-#ifdef __WIN32__
-		if ((argv[c][0] == '-') || (argv[c][0] == '/'))
-#else
 		if (argv[c][0] == '-')
-#endif
 		{
 			int y;
 			switch (argv[c][1]) //switch (toupper(argv[c][1]))
@@ -265,16 +268,8 @@ int main(int argc, char **argv)
 					onlinehelp(1, 0);
 					return EXIT_SUCCESS;
 				}
-#ifdef __WIN32__
-				if (!initscreen())
-					return EXIT_FAILURE;
-				for (y = 0; y < usagelen; ++y)
-					printtext(0, y, 15, usage[y]);
-				waitkeynoupdate();
-#else
 				for (y = 0; y < usagelen; ++y)
 					printf("%s\n", usage[y]);
-#endif
 				return EXIT_SUCCESS;
 
 			case 'Z':
@@ -291,6 +286,7 @@ int main(int argc, char **argv)
 
 			case 'B':
 				sscanf(&argv[c][2], "%u", &b);
+				bgiven = 1;
 				break;
 
 			case 'D':
@@ -329,6 +325,7 @@ int main(int argc, char **argv)
 
 			case 'M':
 				sscanf(&argv[c][2], "%u", &mr);
+				mrgiven = 1;
 				break;
 
 			case 'O':
@@ -339,20 +336,8 @@ int main(int argc, char **argv)
 				sscanf(&argv[c][2], "%u", &editorInfo.optimizerealtime);
 				break;
 
-			case 'H':
-				sscanf(&argv[c][2], "%u", &hardsid);
-				break;
-
 			case 'V':
 				sscanf(&argv[c][2], "%u", &editorInfo.finevibrato);
-				break;
-
-			case 'T':
-				sscanf(&argv[c][2], "%u", &hardsidbufinteractive);
-				break;
-
-			case 'U':
-				sscanf(&argv[c][2], "%u", &hardsidbufplayback);
 				break;
 
 			case 'W':
@@ -361,10 +346,6 @@ int main(int argc, char **argv)
 
 			case 'X':
 				sscanf(&argv[c][2], "%u", &win_fullscreen);
-				break;
-
-			case 'C':
-				sscanf(&argv[c][2], "%u", &catweasel);
 				break;
 
 			case 'G':
@@ -416,6 +397,7 @@ int main(int argc, char **argv)
 	editorInfo.adparam &= 0xffff;
 	zeropageadr &= 0xff;
 	playeradr &= 0xff00;
+	if (sidaddress > 0xffff) sid2address = sidaddress >> 16;   // Cabrita
 	sidaddress &= 0xffff;
 	if (!stepsize) stepsize = 4;
 	if (editorInfo.multiplier > 16) editorInfo.multiplier = 16;
@@ -430,7 +412,23 @@ int main(int argc, char **argv)
 	if (editorInfo.optimizepulse > 1) editorInfo.optimizepulse = 1;
 	if (editorInfo.optimizerealtime > 1) editorInfo.optimizerealtime = 1;
 	if (residdelay > 63) residdelay = 63;
+	if (interpolate > 5) interpolate = 5;   // Cabrita: 0-3 as in GoatTracker, 4-5 the current reSIDfp
 	if (customclockrate < 100) customclockrate = 0;
+	// Cabrita: GoatTracker's audio buffer was 100 ms (4096 samples: a note played on the
+	// keyboard sounded some 90 ms late). A configuration still at that default uses 25 ms
+	// (1024 samples, about 21 ms); any other value, or -B, is taken as it is (99 = as before).
+	if (!bgiven && (b == 100)) b = 25;
+#if GSKIN_AVAILABLE
+	// Cabrita: unless -M asks for a rate, generate the audio at the rate the output device runs
+	// at (48000 Hz on most Macs), or at half or a quarter of it (96000 -> 48000, 88200 -> 44100).
+	// The saved 44100 made the system resample everything a second time, in real time.
+	if (!mrgiven)
+	{
+		int dr = skin_devicerate();
+		while (dr > MAXMIXRATE) dr /= 2;
+		if (dr >= 44100) mr = dr;
+	}
+#endif
 	if (bigwindow < 1) bigwindow = 1;
 	if (bigwindow > 4) bigwindow = 4;
 
@@ -452,6 +450,7 @@ int main(int argc, char **argv)
 	songsettings_hook = cabrita_settingschanged;
 #if GSKIN_AVAILABLE
 	skin_openhook = cabrita_openfile;
+	skin_saveprojecthook = cabrita_savesong;
 	skin_savehook = cabrita_savecopy;
 	skin_toolhook = cabrita_toolaction;
 	skin_tempohook = cabrita_settempo;
@@ -474,7 +473,7 @@ int main(int argc, char **argv)
 	undoInitAllAreas();	// Must be called after clearSong. Creates undo buffers, containing duplicates of each GT area.
 
 	// Init sound
-	if (!sound_init(b, mr, writer, hardsid, editorInfo.sidmodel, editorInfo.ntsc, editorInfo.multiplier, catweasel, interpolate, customclockrate))
+	if (!sound_init(b, mr, writer, editorInfo.sidmodel, editorInfo.ntsc, editorInfo.multiplier, interpolate, customclockrate))
 	{
 		printtextc(MAX_ROWS / 2 - 1, 15, TR("Sound init failed. Press any key to run without sound (notice that song timer won't start)"));
 		waitkeynoupdate();
@@ -523,6 +522,71 @@ int main(int argc, char **argv)
 		exit(0);
 	}
 
+	// For testing: CABRITA_VOCES="n [salida.sng]" changes the project to n voices (3 or 6) and,
+	// with a file name, saves it and quits
+	{
+		const char *pv = getenv("CABRITA_VOCES");
+		int nv; char out[MAX_FILENAME];
+		if (pv && sscanf(pv, "%d", &nv) == 1)
+		{
+			printf("voces=%d resultado=%d\n", nv, setnumchannels(nv)); fflush(stdout);
+			if (sscanf(pv, "%*d %50s", out) == 1)
+			{
+				snprintf(songfilename, MAX_FILENAME, "%s", out); savesong();
+				exit(0);
+			}
+		}
+	}
+
+	// For testing: CABRITA_PROBAR_MUTE="m0 s2 ..." clicks M (m) or S (s) in the title of a channel
+	// (0-5) and prints which channels are muted; with "t" it also plays 300 frames and prints the
+	// voices whose gate opens (a muted voice keeps 08: test bit, gate closed). Then the editor goes
+	// on. CABRITA_PROBAR_MUTE_LUEGO does the same once the editor runs (for CABRITA_CAPTURA).
+	if (getenv("CABRITA_PROBAR_MUTE")) cabrita_probarmute(getenv("CABRITA_PROBAR_MUTE"));
+
+	// For testing: CABRITA_PROBAR_MARCAS="pp:rr,..." marks rows (hex pattern:row) as Verify
+	// Project does with the late attacks, to see them drawn (CABRITA_CAPTURA)
+	if (getenv("CABRITA_PROBAR_MARCAS"))
+	{
+		const char *pm = getenv("CABRITA_PROBAR_MARCAS");
+		unsigned pp, rr; int n;
+		while (sscanf(pm, "%x:%x%n", &pp, &rr, &n) == 2)
+		{
+			cabrita_setmark(pp, rr);
+			pm += n;
+			if (*pm == ',') pm++;
+		}
+	}
+	cabrita_probarmute_luego = cabrita_probarmute;
+
+	// For testing: CABRITA_PROBAR_GUARDAR=1 checks unsaved changes, Save, and voices put aside
+	// It changes the project and SAVES it over the file it was opened from: only a copy in a
+	// temporary folder is accepted (on 2026-12-28 it was run by mistake on a finished track)
+	if (getenv("CABRITA_PROBAR_GUARDAR"))
+	{
+		int p0 = songorder[0][0][0], o4;
+		if (strncmp(loadedsongdir, "/tmp/", 5) && strncmp(loadedsongdir, "/private/tmp/", 13) &&
+		    strncmp(loadedsongdir, "/var/folders/", 13) && strncmp(loadedsongdir, "/private/var/folders/", 21))
+		{
+			printf("CABRITA_PROBAR_GUARDAR: solo con una copia en una carpeta temporal (no en %s)\n", loadedsongdir);
+			fflush(stdout);
+			exit(2);
+		}
+		printf("recien_abierto_modificado=%d\n", songmodified());
+		pattern[p0][1] ^= 1;
+		printf("tras_editar_modificado=%d\n", songmodified());
+		printf("guardar=%d\n", cabrita_savesong(0));
+		printf("tras_guardar_modificado=%d archivo=%s carpeta=%s\n", songmodified(), loadedsongfilename, loadedsongdir);
+		setnumchannels(6);
+		o4 = songorder[0][3][0];
+		songorder[0][3][0] = (unsigned char)(o4 + 1); songorder[0][3][1] = LOOPSONG;
+		printf("a6 orden4=%02X\n", songorder[0][3][0]);
+		setnumchannels(3); setnumchannels(6);
+		printf("vuelta_a6 orden4=%02X (igual=%d)\n", songorder[0][3][0], songorder[0][3][0] == (unsigned char)(o4 + 1));
+		fflush(stdout);
+		exit(0);
+	}
+
 	// For testing: CABRITA_PROBAR_TEMPO="a b salida.sng" sets the starting tempo, undoes it
 	// and sets it again, saving after each step (salida-1.sng, salida-2.sng, salida-3.sng)
 	{
@@ -541,6 +605,111 @@ int main(int argc, char **argv)
 		}
 	}
 
+	// For testing: CABRITA_PROBAR_INSTR=1 checks the editor's own handling of the instruments
+	// above 63 (instrument editor, table rows inserted and deleted, undo) and quits
+	if (getenv("CABRITA_PROBAR_INSTR"))
+	{
+		int n, antes;
+		void *ed;
+		gotoinstr(100); printf("ir_al_100=%d\n", editorInfo.einum);
+		for (n = 0; n < 40; n++) nextinstr();
+		printf("siguiente_hasta=%d (MAX_INSTR-1=%d)\n", editorInfo.einum, MAX_INSTR - 1);
+		instr[20].ptr[WTBL] = 5; instr[100].ptr[WTBL] = 5; instr[127].ptr[WTBL] = 9;
+		inserttable(WTBL, 2, 0);
+		printf("insertar_fila: ins20=%d ins100=%d ins127=%d (esperado 6 6 10)\n", instr[20].ptr[WTBL], instr[100].ptr[WTBL], instr[127].ptr[WTBL]);
+		deletetable(WTBL, 2);
+		printf("borrar_fila: ins20=%d ins100=%d ins127=%d (esperado 5 5 9)\n", instr[20].ptr[WTBL], instr[100].ptr[WTBL], instr[127].ptr[WTBL]);
+		ed = undoCreateEditorInfo();
+		undoAreaSetCheckForChange(UNDO_AREA_INSTRUMENTS, 100, UNDO_AREA_DIRTY_CHECK);
+		antes = instr[100].ad; instr[100].ad ^= 0x55;
+		if (undoValidateUndoAreas(ed) == 0) undoFreeUndoObject((GTUNDO_OBJECT *)ed);
+		undoPerform();
+		printf("deshacer_ins100: %s\n", (instr[100].ad == antes) ? "vuelve" : "NO VUELVE");
+		{
+			// the instrument column of a pattern row, changed with the mouse wheel: 3F -> 40
+			unsigned char *p = &pattern[songorder[0][0][0]][0];
+			recordmode = 1;
+			editorInfo.editmode = EDIT_PATTERN; editorInfo.epchn = 0; editorInfo.eppos = 0; editorInfo.epcolumn = 2;
+			editorUndoInfo.editorInfo[0].epnum = songorder[0][0][0];
+			p[1] = 0x3f; applymousecycle(1);
+			printf("columna_instrumento: 3F -> %02X (esperado 40)\n", p[1]);
+		}
+		fflush(stdout);
+		exit(0);
+	}
+
+	// For testing: CABRITA_PROBAR_AUDIO="seconds" plays the song from the start on the real
+	// audio device, with silence sent to it (nothing is heard), while the screen is redrawn as
+	// when following the playback, and prints how the audio callbacks kept up
+	{
+		const char *pa = getenv("CABRITA_PROBAR_AUDIO");
+		if (pa && (atof(pa) > 0))
+		{
+			extern int snd_measure, snd_cbframes;
+			extern long snd_cbcount;
+			extern double snd_cbmaxdur, snd_cbsumdur, snd_cbmaxgap;
+			extern unsigned snd_mixrate;
+			Uint32 t0 = SDL_GetTicks(), dur = (Uint32)(atof(pa) * 1000);
+			snd_measure = 1;
+			initsong(editorInfo.esnum, PLAY_BEGINNING);
+			followplay = 1;
+			while (SDL_GetTicks() - t0 < dur)
+			{
+				printmainscreen();
+				fliptoscreen();
+				SDL_Delay(20);
+			}
+			printf("frecuencia=%u\nmuestras_por_llamada=%d\nperiodo_ms=%.1f\nllamadas=%ld\n", snd_mixrate, snd_cbframes,
+			       snd_mixrate ? 1000.0 * snd_cbframes / snd_mixrate : 0.0, snd_cbcount);
+			printf("llamada_media_ms=%.2f\nllamada_max_ms=%.2f\nespera_max_ms=%.1f\nsigue_sonando=%d\n",
+			       snd_cbcount ? 1000.0 * snd_cbsumdur / snd_cbcount : 0.0, 1000.0 * snd_cbmaxdur, 1000.0 * snd_cbmaxgap, isplaying());
+			fflush(stdout);
+			stopsong();
+			SDL_Delay(100);
+			exit(0);
+		}
+	}
+
+	// For testing: CABRITA_PROBAR_MOTOR=1 prints the engine the editor starts with (the
+	// interpolation value), goes around with SHIFT+F9 and leaves through the normal exit, which
+	// saves the configuration (run it with another HOME)
+	if (getenv("CABRITA_PROBAR_MOTOR"))
+	{
+		unsigned first = interpolate;
+		int n;
+		printf("motor=%u\nvuelta=", interpolate);
+		for (n = 0; n < 5; n++)
+		{
+			toggle_interpolation_mode();
+			printf("%s%u", n ? "," : "", interpolate);
+		}
+		printf("\n");
+		fflush(stdout);
+		interpolate = first;
+		do_sound_init();
+		exitprogram = 1;
+	}
+
+	// Cabrita: a copy left by a session that did not end (power cut, crash)
+	if (recover_offer()) undoInitAllAreas();
+	recover_start();
+
+	// For testing: CABRITA_PROBAR_RECUPERACION=1 changes the project (in memory) and goes on, so
+	// that the recovery copy is written; with 0 it only prints what is open
+	if (getenv("CABRITA_PROBAR_RECUPERACION"))
+	{
+		unsigned char *p = &pattern[songorder[0][0][0]][1];
+		if (atoi(getenv("CABRITA_PROBAR_RECUPERACION"))) *p ^= 1;
+		printf("abierto=%s carpeta=%s modificado=%d instr0=%02X\n", loadedsongfilename, loadedsongdir, songmodified(), *p);
+		if (atoi(getenv("CABRITA_PROBAR_RECUPERACION")) == 2)
+		{
+			printf("guardar=%d\n", cabrita_savesong(0));
+			exitprogram = 1;
+		}
+		if (atoi(getenv("CABRITA_PROBAR_RECUPERACION")) == 0) exitprogram = 1;
+		fflush(stdout);
+	}
+
 	// Start editor mainloop
 	printmainscreen();
 	while (!exitprogram)
@@ -548,21 +717,16 @@ int main(int argc, char **argv)
 		waitkeymouse();
 		docommand();
 	}
+	recover_end(songmodified() && !discarded);
 
 	// Shutdown sound output now
 	sound_uninit();
 
 	// Save configuration
-#ifndef __WIN32__
-#ifdef __amigaos__
-	strcpy(filename, "PROGDIR:goattrk2.cfg");
-#else
 	strcpy(filename, getenv("HOME"));
 	strcat(filename, "/.goattrk");
 	mkdir(filename, S_IRUSR | S_IWUSR | S_IXUSR);
 	strcat(filename, "/goattrk2.cfg");
-#endif
-#endif
 	configfile = fopen(filename, "wt");
 	if (configfile)
 	{
@@ -570,10 +734,11 @@ int main(int argc, char **argv)
 			";GT2 config file. Rows starting with ; are comments. Hexadecimal parameters are\n"
 			";to be preceded with $ and decimal parameters with nothing.                    \n"
 			";------------------------------------------------------------------------------\n"
+			";Cabrita defaults: %d\n"
 			"\n"
 			";reSID buffer length (in milliseconds)\n%d\n\n"
 			";reSID mixing rate (in Hz)\n%d\n\n"
-			";Hardsid device number (0 = off)\n%d\n\n"
+			";Hardsid device number (0 = off; not used by Cabrita)\n%d\n\n"
 			";reSID model (0 = 6581, 1 = 8580)\n%d\n\n"
 			";Timing mode (0 = PAL, 1 = NTSC)\n%d\n\n"
 			";Packer/relocator fileformat (0 = SID, 1 = PRG, 2 = BIN)\n%d\n\n"
@@ -583,9 +748,9 @@ int main(int argc, char **argv)
 			";Key entry mode (0 = Protracker, 1 = DMC, 2 = Janko)\n%d\n\n"
 			";Pattern highlight step size\n%d\n\n"
 			";Speed multiplier (0 = 25Hz, 1 = 1X, 2 = 2X etc.)\n%d\n\n"
-			";Use CatWeasel SID (0 = off, 1 = on)\n%d\n\n"
+			";Use CatWeasel SID (0 = off, 1 = on; not used by Cabrita)\n%d\n\n"
 			";Hardrestart ADSR parameter\n$%04x\n\n"
-			";reSID interpolation (0 = off, 1 = on, 2 = distortion, 3 = distortion & on)\n%d\n\n"
+			";reSID interpolation (0 = off, 1 = on, 2 = distortion, 3 = distortion & on, 4 = reSIDfp, 5 = reSIDfp & on)\n%d\n\n"
 			";Pattern display mode (0 = decimal, 1 = hex, 2 = decimal w/dots, 3 = hex w/dots)\n%d\n\n"
 			";SID baseaddress\n$%04x\n\n"
 			";Finevibrato mode (0 = off, 1 = on)\n%d\n\n"
@@ -593,8 +758,8 @@ int main(int argc, char **argv)
 			";Realtime effect skipping (0 = off, 1 = on)\n%d\n\n"
 			";Random reSID write delay in cycles (0 = off)\n%d\n\n"
 			";Custom SID clock cycles per second (0 = use PAL/NTSC default)\n%d\n\n"
-			";HardSID interactive mode buffer size (in milliseconds, 0 = maximum/no flush)\n%d\n\n"
-			";HardSID playback mode buffer size (in milliseconds, 0 = maximum/no flush)\n%d\n\n"
+			";HardSID interactive mode buffer size (in milliseconds, 0 = maximum/no flush; not used by Cabrita)\n%d\n\n"
+			";HardSID playback mode buffer size (in milliseconds, 0 = maximum/no flush; not used by Cabrita)\n%d\n\n"
 			";reSID-fp distortion rate\n%f\n\n"
 			";reSID-fp distortion point\n%f\n\n"
 			";reSID-fp distortion CF threshold\n%f\n\n"
@@ -611,9 +776,10 @@ int main(int argc, char **argv)
 			";Equal divisions per octave (12 = default, 8.2019143 = Bohlen-Pierce)\n%f\n\n"
 			";Special note names (2 chars for every note in an octave/cycle)\n%s\n\n"
 			";Path to a Scala tuning file .scl\n%s\n\n",
+			CFG_DEFAULTS,
 			b,
 			mr,
-			hardsid,
+			cfg_hardsid,
 			editorInfo.sidmodel,
 			editorInfo.ntsc,
 			fileformat,
@@ -623,7 +789,7 @@ int main(int argc, char **argv)
 			keypreset,
 			stepsize,
 			editorInfo.multiplier,
-			catweasel,
+			cfg_catweasel,
 			editorInfo.adparam,
 			interpolate,
 			patterndispmode,
@@ -633,8 +799,8 @@ int main(int argc, char **argv)
 			editorInfo.optimizerealtime,
 			residdelay,
 			customclockrate,
-			hardsidbufinteractive,
-			hardsidbufplayback,
+			cfg_hardsidbufinteractive,
+			cfg_hardsidbufplayback,
 			filterparams.distortionrate,
 			filterparams.distortionpoint,
 			filterparams.distortioncfthreshold,
@@ -741,7 +907,7 @@ int cabrita_settempo(int a, int b)
 	int pat[MAX_CHN], c, done = 0, idx = 0;
 	GTUNDO_OBJECT *ed;
 	if (a < 3 || b < 3 || a > 0x7f || b > 0x7f) return 0;
-	for (c = 0; c < MAX_CHN; c++)
+	for (c = 0; c < numchannels; c++)
 	{
 		int o = 0;
 		pat[c] = -1;
@@ -768,13 +934,13 @@ int cabrita_settempo(int a, int b)
 		}
 	}
 	ed = undoCreateEditorInfo();
-	for (c = 0; c < MAX_CHN; c++)
+	for (c = 0; c < numchannels; c++)
 		if (pat[c] >= 0) undoAreaSetCheckForChange(UNDO_AREA_PATTERN, pat[c], UNDO_AREA_DIRTY_CHECK);
 	undoAreaSetCheckForChange(UNDO_AREA_TABLES + STBL, 0, UNDO_AREA_DIRTY_CHECK);
 	undoAreaSetCheckForChange(UNDO_AREA_TABLES + STBL, 1, UNDO_AREA_DIRTY_CHECK);
 	if (a != b) { ltable[STBL][idx - 1] = a; rtable[STBL][idx - 1] = b; }
 	// replace the existing tempo commands on the first row
-	for (c = 0; c < MAX_CHN; c++)
+	for (c = 0; c < numchannels; c++)
 	{
 		unsigned char *p;
 		if (pat[c] < 0) continue;
@@ -787,7 +953,7 @@ int cabrita_settempo(int a, int b)
 		}
 	}
 	// or put one in the first free command column
-	for (c = 0; c < MAX_CHN && !done; c++)
+	for (c = 0; c < numchannels && !done; c++)
 	{
 		unsigned char *p;
 		if (pat[c] < 0) continue;
@@ -828,14 +994,70 @@ int cabrita_savecopy(const char *dir, const char *name)
 {
 	char cwd[MAX_PATHNAME], saved[MAX_FILENAME];
 	int ok;
+	char savedloaded[MAX_FILENAME], saveddir[MAX_PATHNAME];
+	unsigned long long state;
 	if (!getcwd(cwd, sizeof cwd)) return 0;
 	memcpy(saved, songfilename, MAX_FILENAME);
+	memcpy(savedloaded, loadedsongfilename, MAX_FILENAME);
+	memcpy(saveddir, loadedsongdir, MAX_PATHNAME);
+	getsavedstate(&state);
 	if (chdir(dir) != 0) return 0;
 	snprintf(songfilename, MAX_FILENAME, "%s", name);
 	ok = savesong();
 	memcpy(songfilename, saved, MAX_FILENAME);
+	memcpy(loadedsongfilename, savedloaded, MAX_FILENAME);     // a copy is not the project's file
+	memcpy(loadedsongdir, saveddir, MAX_PATHNAME);
+	setsavedstate(state);
 	if (chdir(cwd) != 0) ok = 0;
 	return ok;
+}
+
+// Cabrita: save the project. Save (asname 0) writes over its own file, with no questions;
+// a project without a file, or Save As (asname 1), asks for a name. 1 = saved.
+int cabrita_savesong(int asname)
+{
+	int done = 0, ok = 0;
+	if ((!asname) && strlen(loadedsongfilename) && loadedsongdir[0] && (chdir(loadedsongdir) == 0))
+	{
+		char name[MAX_FILENAME], ins[MAX_FILENAME];
+		memcpy(name, loadedsongfilename, MAX_FILENAME);
+		memcpy(ins, instrfilename, MAX_FILENAME);
+		initpaths();                                   // (it forgets the file names)
+		memcpy(loadedsongfilename, name, MAX_FILENAME);
+		memcpy(instrfilename, ins, MAX_FILENAME);
+		strcpy(songfilename, name);
+		ok = savesong();
+		if (ok) recover_drop();
+		else skin_alert(TR("Could not save the project"), loadedsongfilename);
+		return ok;
+	}
+	while (!done)
+	{
+		if (strlen(loadedsongfilename)) strcpy(songfilename, loadedsongfilename);
+		if (fileselector(songfilename, songpath, songfilter, "SAVE SONG", 3))
+		{
+			ok = savesong();
+			done = ok;
+			if (ok) recover_drop();
+			else skin_alert(TR("Could not save the project"), songfilename);
+		}
+		else done = 1;
+	}
+	key = 0;
+	rawkey = 0;
+	return ok;
+}
+
+// Cabrita: before leaving the project (quit, open another one): if it has unsaved changes,
+// ask whether to save them. 1 = go on, 0 = cancel.
+int cabrita_confirmdiscard(int quitting)
+{
+	int a;
+	if (!skin_active || !songmodified()) return 1;
+	a = skin_asksave(strlen(loadedsongfilename) ? loadedsongfilename : NULL, quitting);
+	if (a == 1) { discarded = quitting; recover_drop(); return 1; }    // don't save
+	if (a == 0) return cabrita_savesong(0);  // save (cancelling the name keeps the project open)
+	return 0;                                // cancel
 }
 
 // Cabrita: open a .sng (or .ins) chosen in the Finder, dropped on the window or from Open Recent
@@ -844,6 +1066,14 @@ void cabrita_openfile(const char *path)
 	const char *name = path;
 	const char *slash = strrchr(path, '/');
 	const char *ext;
+	char oldname[MAX_FILENAME], olddir[MAX_PATHNAME];
+	{
+		// Cabrita: another project replaces this one: unsaved changes are asked about first
+		const char *e = strrchr(path, '.');
+		if (!(e && !strcasecmp(e, ".ins")) && !cabrita_confirmdiscard(0)) return;
+	}
+	strcpy(oldname, loadedsongfilename);
+	strcpy(olddir, loadedsongdir);
 	if (slash)
 	{
 		char dir[MAX_PATHNAME];
@@ -861,9 +1091,18 @@ void cabrita_openfile(const char *path)
 	{
 		stopsong();
 		snprintf(songfilename, MAX_FILENAME, "%s", name);
-		loadsong();
-		undoInitAllAreas();
-		skin_recent(path);
+		if (loadsong())
+		{
+			undoInitAllAreas();
+			skin_recent(path);
+		}
+		else
+		{
+			// the project that was open stays, with its own file
+			if (olddir[0] && (chdir(olddir) == 0)) initpaths();
+			strcpy(loadedsongfilename, oldname);
+			skin_alert(TR("Could not open the project"), name);
+		}
 	}
 	printmainscreen();
 }
@@ -876,14 +1115,20 @@ void cabrita_settingschanged(void)
 }
 
 void do_sound_init() {
-	sound_init(b, mr, writer, hardsid, editorInfo.sidmodel, editorInfo.ntsc, editorInfo.multiplier, catweasel, interpolate, customclockrate);
+	sound_init(b, mr, writer, editorInfo.sidmodel, editorInfo.ntsc, editorInfo.multiplier, interpolate, customclockrate);
 }
 
 void toggle_interpolation_mode() {
-	interpolate++;
-	if (interpolate == 2)  // skip FP only mode
-		interpolate++;
-	interpolate &= 3;
+	// Cabrita: off, on, reSID-fp, reSIDfp and around. GoatTracker's cycle was 0, 1, 3 (FP only
+	// is skipped); with the values 4 and 5 that sum ended in FP only
+	switch (interpolate)
+	{
+	case 0: interpolate = 1; break;
+	case 1: interpolate = 3; break;
+	case 2:
+	case 3: interpolate = 5; break;
+	default: interpolate = 0; break;
+	}
 	stopsong();
 	do_sound_init();
 }
@@ -893,16 +1138,33 @@ void toggle_interpolation_mode() {
 // places the cursor as in GoatTracker. Applied inside docommand, after the undo areas
 // of the edit mode are marked, so it can be undone like a keyboard edit.
 static int mousecycle = 0;
+#define BPOSX6 102      // as BPOSX in gdisplay.c
 void mousecommands_gt(void);
+
+// Cabrita: is the mouse on a row of the order list? Gives its column (editor coordinates)
+// and channel. Six voices: rows 6-8 (voices 4-6) arrive at real columns (gconsole.c).
+static int mouseorderlist(int *x, int *chn)
+{
+	*x = mousex; *chn = mousey - 3;
+	if ((scrextrax) && (mousex >= SCR_RAW + 40 + 10 + scrextrax) && (mousey >= 6) && (mousey <= 8))
+	{
+		*x = mousex - SCR_RAW - scrextrax;
+		return 1;
+	}
+	return (mousey >= 3) && (mousey <= 8) && (mousex >= 40 + 10) && (mousex < SCR_RAW) && (*chn < numchannels);
+}
 
 static int mouseoverfield(void)
 {
 	int c;
 	if (editorInfo.editmode == EDIT_PATTERN)
-		for (c = 0; c < MAX_CHN; c++)
-			if ((mousey >= 3) && (mousey <= 33) && (mousex >= 6 + c * 15) && (mousex <= 14 + c * 15)) return 1;
+		for (c = 0; c < numchannels; c++)
+			if ((mousey >= 3) && (mousey <= 33) && (mousex >= 6 + CHX(c)) && (mousex <= 14 + CHX(c))) return 1;
 	if (editorInfo.editmode == EDIT_ORDERLIST)
-		return (mousey >= 3) && (mousey <= 8) && (mousex >= 44 + 10);
+	{
+		int ox, oc;
+		return mouseorderlist(&ox, &oc) && (ox >= 44 + 10);
+	}
 	if (editorInfo.editmode == EDIT_INSTRUMENT)
 		return ((mousey >= 8) && (mousey <= 12) && (mousex >= 56 + 10) && (mousex <= 57 + 10)) ||
 		       ((mousey >= 8) && (mousey <= 11) && (mousex >= 76 + 10) && (mousex <= 77 + 10));
@@ -1010,7 +1272,7 @@ void docommand(void)
 	{
 	case EDIT_ORDERLIST:
 
-		for (int i = 0;i < MAX_CHN;i++)
+		for (int i = 0;i < numchannels;i++)
 		{
 			undoAreaSetCheckForChange(UNDO_AREA_ORDERLIST, i + (editorInfo.esnum*MAX_CHN), UNDO_AREA_DIRTY_CHECK);
 		}
@@ -1034,7 +1296,7 @@ void docommand(void)
 	case EDIT_PATTERN:
 		undoAreaSetCheckForChange(UNDO_AREA_PATTERN, editorUndoInfo.editorInfo[editorInfo.epchn].epnum, UNDO_AREA_DIRTY_CHECK);
 		undoAreaSetCheckForChange(UNDO_AREA_PATTERN_LEN, 0, UNDO_AREA_DIRTY_CHECK);
-		for (int i = 0;i < MAX_CHN;i++)
+		for (int i = 0;i < numchannels;i++)
 		{
 			undoAreaSetCheckForChange(UNDO_AREA_ORDERLIST, i + (editorInfo.esnum*MAX_CHN), UNDO_AREA_DIRTY_CHECK);
 		}
@@ -1062,16 +1324,115 @@ void docommand(void)
 	generalcommands();
 }
 
+// Cabrita, for testing: simulated clicks on the mute (M) and solo (S) buttons, see main()
+void cabrita_probarmute(const char *pm)
+{
+	void mousecommands_gt(void);
+	int c, f, oldpos = editorInfo.eppos, oldchn = editorInfo.epchn;
+	printmainscreen();   // the grid of three or six voices is set when the main screen is drawn
+	for (; *pm; pm++)
+	{
+		if (((*pm == 'm') || (*pm == 's')) && (pm[1] >= '0') && (pm[1] <= '5'))
+		{
+			int ch = pm[1] - '0';
+			mousex = ((*pm == 'm') ? 7 : 10) + CHX(ch); mousey = 2;
+			// as in the app: the press, then the held button; the release never reaches the editor
+			prevmouseb = 0; mouseb = MOUSEB_LEFT; mousecommands_gt();
+			prevmouseb = MOUSEB_LEFT; mousecommands_gt();      // held: must do nothing more
+			prevmouseb = 0; mouseb = 0;
+			printf("%c%d -> M:", *pm, ch + 1);
+			for (c = 0; c < numchannels; c++) printf(" %d", chn[c].mute);
+			printf("  S:");
+			for (c = 0; c < numchannels; c++) printf(" %d", issolo(c));
+			printf("  suenan:");
+			for (c = 0; c < numchannels; c++) printf(" %d", !issilent(c));
+			printf("\n");
+		}
+		if ((*pm == 'M') || (*pm == 'S'))
+		{
+			// the general buttons of the top row, at their real place on the grid
+			int rx = ((*pm == 'M') ? 43 : 46) + scrextrax;
+			scr_unmap(rx, 0, &mousex, &mousey);
+			prevmouseb = 0; mouseb = MOUSEB_LEFT; mousecommands_gt();
+			prevmouseb = MOUSEB_LEFT; mousecommands_gt();      // held: must do nothing more
+			prevmouseb = 0; mouseb = 0;
+			printf("%c general -> M:", *pm);
+			for (c = 0; c < numchannels; c++) printf(" %d", chn[c].mute);
+			printf("  S:");
+			for (c = 0; c < numchannels; c++) printf(" %d", issolo(c));
+			printf("  suenan:");
+			for (c = 0; c < numchannels; c++) printf(" %d", !issilent(c));
+			printf("  pastillas: M %d S %d\n", anymute(), anysolo());
+		}
+		if (*pm == 'p')
+		{
+			// an ordinary click on row 02 of the first channel: the editor must follow it
+			int want = 2;
+			mousex = 8 + CHX(0); mousey = 3 + want - editorInfo.epview;
+			prevmouseb = 0; mouseb = MOUSEB_LEFT; mousecommands_gt();
+			prevmouseb = 0; mouseb = 0;
+			printf("clic en el patron -> fila %d (%s)\n", editorInfo.eppos, (editorInfo.eppos == want) ? "responde" : "NO RESPONDE");
+			editorInfo.eppos = oldpos; editorInfo.epchn = oldchn;
+		}
+		if (*pm == 't')
+		{
+			int peak[MAX_CHN] = {0};
+			initsong(editorInfo.esnum, PLAY_BEGINNING);
+			for (f = 0; f < 300; f++)
+			{
+				playroutine();
+				if (f < 2) continue;   // the first frames still hold the registers of the last playback
+				for (c = 0; c < numchannels; c++)
+				{
+					unsigned char w = (c < 3) ? sidreg[0x4 + 7 * c] : sidreg2[0x4 + 7 * (c - 3)];
+					if ((w & 0x01) && !(w & 0x08)) peak[c] = 1;   // gate on, test bit off
+				}
+			}
+			stopsong();
+			printf("suenan en 300 cuadros:");
+			for (c = 0; c < numchannels; c++) printf(" %d", peak[c]);
+			printf("\n");
+		}
+	}
+	printf("posicion del editor %s\n", ((editorInfo.eppos == oldpos) && (editorInfo.epchn == oldchn)) ? "sin cambios" : "CAMBIADA");
+	fflush(stdout);
+}
+
 void mousecommands_gt(void)
 {
 	int c;
+	static int mutesoloheld = 0;   // Cabrita: a click on M or S is not also a drag in the pattern
 
 	if (!mouseb) return;
+	// only presses reach this function, never releases: a new press (prevmouseb == 0) ends the
+	// previous click on M or S; while that click is held, nothing else happens
+	if (!prevmouseb) mutesoloheld = 0;
+	if (mutesoloheld) return;
+
+	// Cabrita: mute (M, columns 6-8) and solo (S, columns 9-11) buttons in each channel title
+	if ((skin_active) && (!prevmouseb) && (mousey == 2) && (mouseb & MOUSEB_LEFT))
+	{
+		for (c = 0; c < numchannels; c++)
+		{
+			if ((mousex >= 6 + CHX(c)) && (mousex <= 8 + CHX(c)))
+			{
+				mutechannel(c);
+				mutesoloheld = 1;
+				return;
+			}
+			if ((mousex >= 9 + CHX(c)) && (mousex <= 11 + CHX(c)))
+			{
+				solochannel(c);
+				mutesoloheld = 1;
+				return;
+			}
+		}
+	}
 
 	// Pattern editpos & pattern number selection
-	for (c = 0; c < MAX_CHN; c++)
+	for (c = 0; c < numchannels; c++)
 	{
-		if ((mousey == 2) && (mousex >= 13 + c * 15) && (mousex <= 14 + c * 15))
+		if ((mousey == 2) && (mousex >= 13 + CHX(c)) && (mousex <= 14 + CHX(c)))
 		{
 			if ((!prevmouseb) || (mouseheld > HOLDDELAY))
 			{
@@ -1089,9 +1450,9 @@ void mousecommands_gt(void)
 		}
 		else
 		{
-			if ((mousey >= 2) && (mousey <= 34) && (mousex >= 6 + c * 15) && (mousex <= 14 + c * 15))
+			if ((mousey >= 2) && (mousey <= 34) && (mousex >= 6 + CHX(c)) && (mousex <= 14 + CHX(c)))
 			{
-				int x = mousex - 6 - c * 15;
+				int x = mousex - 6 - CHX(c);
 				int newpos = mousey - 3 + editorInfo.epview;
 				if (newpos < 0) newpos = 0;
 				if (newpos > pattlen[editorUndoInfo.editorInfo[editorInfo.epchn].epnum]) newpos = pattlen[editorUndoInfo.editorInfo[editorInfo.epchn].epnum];
@@ -1136,11 +1497,12 @@ void mousecommands_gt(void)
 	}
 
 	// Song editpos & songnumber selection
-	if ((mousey >= 3) && (mousey <= 8) && (mousex >= 40 + 10))
+	int olx, olchn;
+	if (mouseorderlist(&olx, &olchn))
 	{
-		int newpos = editorInfo.esview + (mousex - 44 - 10) / 3;
-		int newcolumn = (mousex - 44 - 10) % 3;
-		int newchn = mousey - 3;
+		int newpos = editorInfo.esview + (olx - 44 - 10) / 3;
+		int newcolumn = (olx - 44 - 10) % 3;
+		int newchn = olchn;
 		if (newcolumn < 0) newcolumn = 0;
 		if (newcolumn > 1) newcolumn = 1;
 		if (newpos < 0)
@@ -1262,9 +1624,10 @@ void mousecommands_gt(void)
 	{
 		recordmode ^= 1;
 	}
-	for (c = 0; c < MAX_CHN; c++)
+	for (c = 0; c < numchannels; c++)
 	{
-		if ((!prevmouseb) && (mousey >= 23 + 3 + 9) && (mousex >= 80 + 7 * c) && (mousex <= 85 + 7 * c))
+		int px0 = scrextrax ? BPOSX6 : 80;     // six voices: the positions sit further right
+		if ((!prevmouseb) && (mousey >= 23 + 3 + 9) && (mousex >= px0 + 7 * c) && (mousex <= px0 + 5 + 7 * c))
 			mutechannel(c);
 	}
 
@@ -1273,6 +1636,16 @@ void mousecommands_gt(void)
 	{
 		if ((mousey == 0) && (!prevmouseb) && (mouseb == MOUSEB_LEFT))
 		{
+			// Cabrita: the general mute (M, column 43) and solo (S, column 46) buttons, to the left
+			// of FV. With six voices they sit 45 columns to the right with the chips, and the mouse
+			// gives real columns up to 90 and the editor's own from 91 on (scr_unmap)
+			if (skin_active)
+			{
+				int tx = mousex;
+				if (scrextrax) tx = (mousex >= SCR_RAW) ? mousex - SCR_RAW - scrextrax : ((mousex >= 46) ? mousex : -1);
+				if ((tx >= 42) && (tx <= 44)) muteall();
+				if ((tx >= 45) && (tx <= 47)) soloall();
+			}
 			if ((mousex >= 40 + 10) && (mousex <= 41 + 10))
 			{
 				undoCreateEditorInfoBackup();
@@ -1321,15 +1694,30 @@ void mousecommands_gt(void)
 			}
 			if ((mousex >= 72 + 10) && (mousex <= 74 + 10))
 			{
-				interpolate ^= 1;
-				interpolate &= 1 + (interpolate << 1);  // turn off FP if INT is 0
+				if (interpolate & 4) interpolate ^= 1;    // Cabrita: FP2 with or without resampling
+				else
+				{
+					interpolate ^= 1;
+					interpolate &= 1 + (interpolate << 1);  // turn off FP if INT is 0
+				}
 				stopsong();
 				do_sound_init();
 		}
 			if ((mousex >= 76 + 10) && (mousex <= 77 + 10))
 			{
-				interpolate ^= 2;
-				interpolate |= interpolate >> 1;  // turn on INT if FP is 1
+				if (interpolate & 4) interpolate = 3;     // Cabrita: from FP2 back to FP
+				else
+				{
+					interpolate ^= 2;
+					interpolate |= interpolate >> 1;  // turn on INT if FP is 1
+				}
+				stopsong();
+				do_sound_init();
+			}
+			// Cabrita: FP2 = the current reSIDfp engine (libresidfp); off = back to FP with INT
+			if ((mousex >= 79 + 10) && (mousex <= 81 + 10))
+			{
+				interpolate = (interpolate & 4) ? 3 : 5;
 				stopsong();
 				do_sound_init();
 			}
@@ -1427,7 +1815,7 @@ void generalcommands(void)
 		break;
 
 	case ';':
-		for (c = 0; c < MAX_CHN; c++)
+		for (c = 0; c < numchannels; c++)
 		{
 			if (editorUndoInfo.editorInfo[c].espos) editorUndoInfo.editorInfo[c].espos--;
 			if (editorUndoInfo.editorInfo[c].espos < editorInfo.esview)
@@ -1441,7 +1829,7 @@ void generalcommands(void)
 		break;
 
 	case ':':
-		for (c = 0; c < MAX_CHN; c++)
+		for (c = 0; c < numchannels; c++)
 		{
 			if (editorUndoInfo.editorInfo[c].espos < songlen[editorInfo.esnum][c] - 1)
 				editorUndoInfo.editorInfo[c].espos++;
@@ -1456,7 +1844,12 @@ void generalcommands(void)
 		break;
 
 	}
-	if (win_quitted) exitprogram = 1;
+	if (win_quitted)
+	{
+		// Cabrita: Cmd+Q or the window's close button: unsaved changes are asked about first
+		if (cabrita_confirmdiscard(1)) exitprogram = 1;
+		else win_quitted = 0;
+	}
 	switch (rawkey)
 	{
 	case KEY_ESC:
@@ -1586,10 +1979,11 @@ void load(void)
 	{
 		if (!shiftpressed)
 		{
+			if (!cabrita_confirmdiscard(0)) { key = 0; rawkey = 0; return; }
 			if (fileselector(songfilename, songpath, songfilter, "LOAD SONG", 0))
 			{
-				loadsong();
-				undoInitAllAreas();
+				if (loadsong()) undoInitAllAreas();
+				else skin_alert(TR("Could not open the project"), songfilename);
 			}
 		}
 		else
@@ -1624,7 +2018,11 @@ void save(void)
 		{
 			if (strlen(loadedsongfilename)) strcpy(songfilename, loadedsongfilename);
 			if (fileselector(songfilename, songpath, songfilter, "SAVE SONG", 3))
+			{
 				done = savesong();
+				if (done) recover_drop();
+				else skin_alert(TR("Could not save the project"), songfilename);
+			}
 			else done = 1;
 		}
 	}
@@ -1648,7 +2046,10 @@ void save(void)
 				}
 
 				if (fileselector(instrfilename, instrpath, instrfilter, "SAVE INSTRUMENT", 3))
+				{
 					done = saveinstrument();
+					if (!done) skin_alert(TR("Could not save the instrument"), instrfilename);
+				}
 				else done = 1;
 
 				if (useinstrname)
@@ -1671,7 +2072,7 @@ void quit(void)
 		printtextcp(49, 36, 15, TR("Really Quit (y/n)?"));
 		waitkey();
 		printblank(20, 36, 58);
-		if (skin_isyes(key)) exitprogram = 1;
+		if (skin_isyes(key) && cabrita_confirmdiscard(1)) exitprogram = 1;
 	}
 	key = 0;
 	rawkey = 0;
@@ -1781,7 +2182,7 @@ void editadsr(void)
 
 		if (win_quitted)
 		{
-			exitprogram = 1;
+			// Cabrita: the main loop asks about unsaved changes and quits
 			key = 0;
 			rawkey = 0;
 			return;

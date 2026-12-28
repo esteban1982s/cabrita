@@ -8,6 +8,8 @@
 #include <ctype.h>
 #include "bme_end.h"
 #include "gcommon.h"
+#undef MAX_CHN
+#define MAX_CHN 3      // Cabrita: esta herramienta sigue siendo de 3 voces
 
 #define MAX_SPLITS 16
 

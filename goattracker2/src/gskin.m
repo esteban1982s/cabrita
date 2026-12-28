@@ -16,6 +16,7 @@
 #import <AppKit/AppKit.h>
 #import <CoreText/CoreText.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <CoreAudio/CoreAudio.h>
 #include <dlfcn.h>
 #import <objc/runtime.h>
 #include <mach-o/dyld.h>
@@ -25,6 +26,7 @@
 #include "SDL.h"
 #include "gskin.h"
 #include "gcabrita.h"
+#include "gfile.h"
 
 int skin_active = 0;
 static void hooksdl3(void);
@@ -37,7 +39,7 @@ static void filltempos(void);
 static NSString *num(double v, int dec);
 extern char songfilename[];
 void skin_importmidi(void);
-static void verifpoll(void);
+static int verifpoll(void);
 static void verifcli(int argc, char **argv);
 @class GVerifTarget;
 static void showimport(NSString *path);
@@ -100,6 +102,15 @@ static const float zooms[] = { 1.0f, 1.15f, 1.3f, 1.5f, 1.75f };
 static int theme = 0;
 static int zoom = 1;
 
+static RGB warncolor(void)
+{
+  // Noche, Estudio, C64 renovado, Claro, Clásico (red is "playing" there: orange)
+  static const unsigned w[] = { 0xff6b6b, 0xff6b6b, 0xff8a8a, 0xc62828, 0xffa040 };
+  unsigned v = w[(theme >= 0 && theme < (int)(sizeof w / sizeof w[0])) ? theme : 0];
+  RGB c = C(v);
+  return c;
+}
+
 // GoatTracker color indices (gdisplay.h)
 #define G_MUTE 3
 #define G_COMMAND 7
@@ -107,6 +118,11 @@ static int zoom = 1;
 #define G_EDIT 10
 #define G_PLAYING 12
 #define G_TITLE 15
+#define G_WARN 2       // Cabrita: a problem found by Verify Project
+#define G_WARNBG 11    // Cabrita: background of a row with a problem
+
+// Cabrita: warning color per theme (late attacks in the grid, filter rows that wrap)
+static RGB warncolor(void);
 
 // ------------------------------------------------------------------ state
 
@@ -120,20 +136,39 @@ static CGFloat glyphbase = 4;      // baseline of the glyphs in a cell, from the
 // bar); the mouse uses the same mapping backwards.
 static int gapx = 0, gapy1 = 0, gapy2 = 0, tb_h = 0;
 static int boxgaps(float x);
+// Cabrita: six voices widen the grid (gconsole.h): the right column moves EX columns to the
+// right and EY rows down; channels 4-6 sit at columns 45-89 with gaps like the first three
+extern int scrextrax, scrextray, scrcolumns, scrrows;
+extern float scr_fx(float x, float y);
+extern float scr_fy(float x, float y);
+#define EX scrextrax
+#define EY scrextray
+#define NCHN (scrextrax ? 6 : 3)
+#define SIDEX (47.5f + EX)
+static int maingaps(void) { return NCHN - 1; }
 static float gapbefore(float x, float y)
 {
   if (!skin_mainscreen) return gapx + ((y >= 0.5f) ? boxgaps(x) * gapx : 0);   // other screens: air between side-by-side boxes (not in the status row)
   if (y < 1)
   {
     // status row: the chips after the title, with one empty column between chips
-    static const float chipstart[] = { 53, 56, 59, 64, 69, 77, 82, 86 };
-    if (x < 49.5f) return 0;
+    static const float chipstart[] = { 53, 56, 59, 64, 69, 77, 82, 86, 89 };
+    // Cabrita: before the chips, the general mute (M, column 43) and solo (S, column 46)
+    // buttons, with the same air between them as the chips have
+    if (x < 42.5f + EX) return 0;
+    if (x < 45.5f + EX) return (maingaps() - 2) * gapx;
+    if (x < 49.5f + EX) return (maingaps() - 1) * gapx;
     int n = 0;
-    for (int i = 0; i < 8; i++) if (x >= chipstart[i] - 0.5f) n++;   // the chip background starts half a column before its text
-    return (2 + n) * gapx;
+    for (int i = 0; i < 9; i++) if (x >= chipstart[i] + EX - 0.5f) n++;   // the chip background starts half a column before its text
+    return (maingaps() + n) * gapx;
   }
-  if (y >= 35) return (x >= 19.5f) ? 2 * gapx : 0;          // bottom bar: middle and right
-  return ((x >= 16) ? gapx : 0) + ((x >= 31) ? gapx : 0);   // between the three channels
+  if (y >= 35 + EY) return (x >= 19.5f) ? 2 * gapx : 0;     // bottom bar: middle and right
+  {
+    // between the channels (three, or six), and all of them before the right column
+    int n = 0;
+    for (int c = 1; c < NCHN; c++) if (x >= 1 + 15 * c) n++;
+    return n * gapx;
+  }
 }
 static float colpx(float x, float y) { return skin_offx + x * cw + gapbefore(x, y); }
 // Rows: the left side (channels) and the right side (order list, instrument, tables) get
@@ -143,7 +178,7 @@ static float colpx(float x, float y) { return skin_offx + x * cw + gapbefore(x, 
 typedef struct { float x0, y0, x1, y1; int kind; } PANEL;
 #define MAXPANELS 64
 static PANEL cur[MAXPANELS], drawn[MAXPANELS];
-static unsigned char beatrow[3][40];      // pattern rows on the beat, per channel (bands)
+static unsigned char beatrow[6][40];      // pattern rows on the beat, per channel (bands)
 static int ncur = 0, ndrawn = -1;
 // other screens: a gap column before every box that starts in the middle of the screen
 // (boxes side by side, like the two columns of the help, never touch)
@@ -164,14 +199,14 @@ static int boxgaps(float x)
 }
 static int gapt = 0, gapn = 0;   // air under panel titles: main screen, other screens
 static int gaps0 = 0, gaps1 = 0;   // air above and below the status row (row 0)
-static int sideof(float x) { return x >= 47.5f; }
+static int sideof(float x) { return x >= SIDEX; }
 static float rowpxs(float y, int right)
 {
   float o = skin_offy + gaps0 + y * chh + ((y >= 1) ? gapy1 + gaps1 : 0);
-  if (y >= 35) return o + gapy2 + 3 * gapt;
+  if (y >= 35 + EY) return o + gapy2 + 3 * gapt;
   if (y >= 3) o += gapt;
-  if (right) { if (y >= 8) o += gapt; if (y >= 15) o += gapt; }
-  else if (y >= 34) o += 2 * gapt;
+  if (right) { if (y >= 8 + EY) o += gapt; if (y >= 15 + EY) o += gapt; }
+  else if (y >= 34 + EY) o += 2 * gapt;
   return o;
 }
 // Any screen: the main screen uses its fixed layout; the others (help, export, messages)
@@ -209,7 +244,7 @@ void skin_cellat(int px, int py, int *cx, int *cy)
   int y = 0, x = 0;
   if (skin_mainscreen)
   {
-    int side = px >= colpx(47.5f, 3);
+    int side = px >= colpx(SIDEX, 3);
     for (int r = rows - 1; r >= 0; r--) if (py >= rowpxs(r, side)) { y = r; break; }
     for (int c = cols - 1; c >= 0; c--) if (px >= colpx(c, y)) { x = c; break; }
   }
@@ -298,7 +333,8 @@ int skin_prepare(int *cellw, int *cellh)
     int m = (int)lroundf(chh * 0.35f);
     m = (int)lroundf(chh * 0.5f);
     skin_offy = m + tb_h;                                   // row 0 (the status row)
-    skin_surfw = ((cols * cw + 3 * cw + 2 * skin_offx) + 15) & ~15;   // two gap columns + one inner margin column
+    cols = scrcolumns; rows = scrrows;                      // Cabrita: wider and taller with six voices
+    skin_surfw = ((cols * cw + (maingaps() + 1) * cw + 2 * skin_offx) + 15) & ~15;   // the gap columns + one inner margin column
     skin_surfh = rows * chh + skin_offy + m + 3 * gapt;
 
     *cellw = cw;
@@ -587,6 +623,11 @@ void skin_panels_clear(void) { ncur = 0; }
 void skin_panel(float x0, float y0, float x1, float y1, int kind)
 {
   if (ncur >= MAXPANELS) return;
+  // Cabrita: from the editor's coordinates to the grid (six voices); bars span the grid
+  float rx0 = scr_fx(x0, y0), ry0 = scr_fy(x0, y0), rx1 = scr_fx(x1, y0), ry1 = scr_fy(x0, y1);
+  if (kind == 1 && x1 >= 99.5f && x1 < 199.5f) rx1 = cols;
+  if (kind == 1 && x0 < 0.5f) rx0 = 0;
+  x0 = rx0; y0 = ry0; x1 = rx1; y1 = ry1;
   PANEL p = { x0, y0, x1, y1, kind };
   cur[ncur++] = p;
 }
@@ -643,12 +684,13 @@ static RGB fgcolor(int x, int y, int fg, int ch, int *band)
   if (skin_mainscreen)
   {
     // pattern editor: three channels, 15 columns apart, rows 3..33 (title on row 2)
-    if (x >= 2 && x < 47 && (x - 2) % 15 < 13)
+    if (x >= 2 && x < 47 + EX && (x - 2) % 15 < 13)
     {
       int k = (x - 2) % 15;
-      if (y == 2) return t->title;
+      if (y == 2) return (fg == G_NORMAL) ? t->dim : (fg == G_COMMAND) ? t->accent : t->title;   // mute/solo: off, on
       if (y >= 3 && y <= 33)
       {
+        if (fg == G_WARN) return warncolor();
         if (fg == G_EDIT) *band = 1;
         if (fg == G_PLAYING) *band = 2;
         if (fg == G_MUTE) return t->muted;
@@ -681,6 +723,7 @@ static RGB fgcolor(int x, int y, int fg, int ch, int *band)
     case G_EDIT: return t->accent;
     case G_PLAYING: return t->playing;
     case G_MUTE: return t->muted;
+    case G_WARN: return warncolor();
     default: return t->text;
   }
 }
@@ -697,7 +740,7 @@ void skin_drawcell(void *surface, int x, int y, unsigned v)
 
   int usefill = 0;
   RGB fill = t->bg;
-  if (skin_mainscreen && !t->classic && y >= 3 && y <= 33 && x >= 2 && x < 47 && (x - 2) % 15 < 13 && beatrow[(x - 2) / 15][y])
+  if (skin_mainscreen && !t->classic && y >= 3 && y <= 33 && x >= 2 && x < 47 + EX && (x - 2) % 15 < 13 && beatrow[(x - 2) / 15][y])
   {
     // a soft band on every beat row (the pattern highlight step), across the channel
     fill = (RGB){ (unsigned char)(t->panel.r * 0.94 + t->text.r * 0.06),
@@ -707,7 +750,14 @@ void skin_drawcell(void *surface, int x, int y, unsigned v)
   }
   if (band == 1) { fill = t->editband; usefill = 1; }
   if (band == 2) { fill = t->playband; usefill = 1; }
-  if (bg && !(y == 0 && bg == 1))
+  if (bg == G_WARNBG)
+  {
+    // Cabrita: a row with a problem (filter table): a soft band of the warning color
+    RGB w = warncolor(), p = t->panel;
+    fill = (RGB){ (unsigned char)(p.r * 0.7 + w.r * 0.3), (unsigned char)(p.g * 0.7 + w.g * 0.3), (unsigned char)(p.b * 0.7 + w.b * 0.3) };
+    usefill = 1;
+  }
+  else if (bg && !(y == 0 && bg == 1))
   {
     usefill = 1;
     fill = (bg == 2) ? t->cursor : (bg == 7) ? t->cursor2 : t->mark;
@@ -790,10 +840,122 @@ static int pend_key = 0;
 static int test_key = 0, test_wait = 30;
 static char pend_open[1024];          // file to open (Finder, drop, Open Recent): pending bit 16
 void (*skin_openhook)(const char *path) = NULL;
+int (*skin_saveprojecthook)(int asname) = NULL;
+static int pend_save = 0;             // Cabrita: 1 Save, 2 Save As (pending bit 64)
+
+// Cabrita: unsaved changes, before quitting or opening another project
+// in the tests there is no window: nobody would answer a dialog
+static int nowindows(void)
+{
+  const char *v = getenv("SDL_VIDEODRIVER");
+  return v && !strcmp(v, "dummy");
+}
+
+int skin_asksave(const char *name, int quitting)
+{
+  if (nowindows())
+  {
+    printf("pregunta: guardar los cambios de %s\n", name ? name : "(nuevo)");
+    fflush(stdout);
+    return getenv("CABRITA_PROBAR_NOGUARDAR") ? 1 : 2;       // for testing: don't save / cancel
+  }
+  @autoreleasepool
+  {
+    NSString *n = name ? [NSString stringWithUTF8String:name] : nil;
+    if (name && !n) n = [NSString stringWithCString:name encoding:NSISOLatin1StringEncoding];
+    NSAlert *a = [[NSAlert alloc] init];
+    [a setMessageText:n ? [NSString stringWithFormat:L(@"¿Guardar los cambios de «%@»?", @"Save the changes to “%@”?"), n]
+                        : L(@"¿Guardar el proyecto nuevo?", @"Save the new project?")];
+    [a setInformativeText:quitting ? L(@"Si salís sin guardar, los cambios se pierden.", @"If you quit without saving, your changes are lost.")
+                                   : L(@"Si abrís otro proyecto sin guardar, los cambios se pierden.", @"If you open another project without saving, your changes are lost.")];
+    [a addButtonWithTitle:L(@"Guardar", @"Save")];
+    NSButton *dont = [a addButtonWithTitle:L(@"No guardar", @"Don't Save")];
+    [dont setKeyEquivalent:@"d"]; [dont setKeyEquivalentModifierMask:NSEventModifierFlagCommand];
+    [a addButtonWithTitle:L(@"Cancelar", @"Cancel")];
+    NSModalResponse r = [a runModal];
+    if (r == NSAlertFirstButtonReturn) return 0;
+    if (r == NSAlertSecondButtonReturn) return 1;
+    return 2;
+  }
+}
+
+// file names are UTF-8 (the texts of the editor, Latin-1)
+static NSString *filetext(const char *s)
+{
+  if (!s) return @"";
+  return [NSString stringWithUTF8String:s] ?: [NSString stringWithCString:s encoding:NSISOLatin1StringEncoding] ?: @"";
+}
+
+// a file name as the grid can show it: Latin-1, accents in one piece (the Finder gives letter + accent)
+const char *skin_gridname(const char *name)
+{
+  static char in[MAX_FILENAME], out[MAX_FILENAME];
+  if (!strcmp(name, in)) return out;                         // not converted again on every frame
+  @autoreleasepool
+  {
+    NSData *d = [[filetext(name) precomposedStringWithCanonicalMapping]
+                  dataUsingEncoding:NSISOLatin1StringEncoding allowLossyConversion:YES];
+    snprintf(out, sizeof out, "%.*s", (int)[d length], [d length] ? (const char *)[d bytes] : "");
+    snprintf(in, sizeof in, "%s", name);
+  }
+  return out;
+}
+
+int skin_askrecover(const char *name, long when)
+{
+  @autoreleasepool
+  {
+    const char *p = getenv("CABRITA_PROBAR_RECUPERAR");      // for testing: the answer
+    if (nowindows() || p)
+    {
+      printf("copia de recuperacion: «%s»\n", name);
+      fflush(stdout);
+      return !p ? 1 : !strcmp(p, "recuperar") ? 0 : !strcmp(p, "descartar") ? 2 : 1;
+    }
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    [df setLocale:[NSLocale localeWithLocaleIdentifier:es() ? @"es_AR" : @"en_US"]];
+    [df setDateFormat:es() ? @"EEEE d 'de' MMMM, HH:mm" : @"EEEE, MMMM d, HH:mm"];
+    NSString *d = [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:when]];
+    NSAlert *a = [[NSAlert alloc] init];
+    [a setMessageText:*name ? [NSString stringWithFormat:L(@"Hay cambios sin guardar de «%@»", @"There are unsaved changes to “%@”"), filetext(name)]
+                            : L(@"Hay un proyecto nuevo sin guardar", @"There is an unsaved new project")];
+    [a setInformativeText:[NSString stringWithFormat:L(@"Cabrita se cerró antes de que los guardaras. La copia es del %@. Si la recuperás, el archivo original no cambia hasta que guardes.",
+                                                       @"Cabrita closed before you saved them. The copy is from %@. If you recover it, the original file does not change until you save."), d]];
+    [a addButtonWithTitle:L(@"Recuperar", @"Recover")];
+    [a addButtonWithTitle:L(@"Ahora no", @"Not Now")];
+    [a addButtonWithTitle:L(@"Descartar", @"Discard")];
+    NSModalResponse r = [a runModal];
+    if (r == NSAlertFirstButtonReturn) return 0;
+    if (r == NSAlertThirdButtonReturn) return 2;
+    return 1;
+  }
+}
+
+void skin_alert(const char *title, const char *detail)
+{
+  @autoreleasepool
+  {
+    NSString *t = [NSString stringWithCString:title encoding:NSISOLatin1StringEncoding];
+    NSString *d = filetext(detail);
+    if (nowindows())
+    {
+      printf("aviso: %s: %s\n", [t UTF8String], [d UTF8String]);
+      fflush(stdout);
+      return;
+    }
+    NSAlert *a = [[NSAlert alloc] init];
+    [a setMessageText:t ?: @""]; [a setInformativeText:d ?: @""];
+    [a runModal];
+  }
+}
 static NSMenu *recentmenu = nil;   // CABRITA_ABRIR: key sent after a few frames
 static NSWindow *prefswin = nil, *aboutwin = nil, *songwin = nil;
 static SONGSETTINGS pend_song;
-static NSPopUpButton *popClock = nil, *popChip = nil, *popSpeed = nil;
+static NSPopUpButton *popClock = nil, *popChip = nil, *popSpeed = nil, *popVoices = nil;
+static int pend_voices = 0;          // Cabrita: 3 or 6 voices asked in Project Settings (pending bit 32)
+extern int numchannels;
+extern int setnumchannels(int n);
+extern int extravoiceshavedata(void);
 static NSTextField *fldA4 = nil, *fldHR = nil, *fldBPM = nil, *lblNow = nil;
 static NSPopUpButton *popRPB = nil, *popTempo = nil;
 static NSButton *chkFree = nil;
@@ -920,6 +1082,7 @@ static NSAttributedString *creditstext(void)
   add(L(@"Guía de comandos: Simon Bennett · Ícono original: Antonio Vera\n\n", @"Command reference: Simon Bennett · Original icon: Antonio Vera\n\n"), b);
   add(L(@"Sonido\n", @"Sound\n"), h);
   add(L(@"Motor reSID: Dag Lem · Distorsión y no linealidades: Antti Lankila\n", @"reSID engine: Dag Lem · Distortion and nonlinearities: Antti Lankila\n"), b);
+  add(L(@"Motor reSIDfp (FP2): libresidfp 1.3.1, Leandro Nini y colaboradores\n", @"reSIDfp engine (FP2): libresidfp 1.3.1, Leandro Nini and contributors\n"), b);
   add(L(@"Ensamblador 6510 (de Exomizer 2): Magnus Lind\n", @"6510 assembler (from Exomizer 2): Magnus Lind\n"), b);
   add(L(@"SDL 3 y capas de compatibilidad (licencia zlib)\n\n", @"SDL 3 and compatibility layers (zlib license)\n\n"), b);
   add(L(@"Software libre bajo la Licencia Pública General GNU, versión 2 o posterior.\nSe distribuye sin ninguna garantía.",
@@ -937,6 +1100,8 @@ static GSkinMenuTarget *target = nil;
 - (void)bigger:(id)sender { if (zoom + 1 < NZOOMS) { pend_zoom = zoom + 1; pending |= 2; } }
 - (void)smaller:(id)sender { if (zoom > 0) { pend_zoom = zoom - 1; pending |= 2; } }
 - (void)sendKey:(id)sender { pend_key = (int)[sender tag]; pending |= 4; }
+- (void)saveProject:(id)sender { pend_save = 1; pending |= 64; }
+- (void)saveProjectAs:(id)sender { pend_save = 2; pending |= 64; }
 - (void)pickSize:(id)sender { pend_zoom = (int)[sender tag]; pending |= 2; }
 - (void)popTheme:(id)sender { pend_theme = (int)[sender indexOfSelectedItem]; pending |= 1; }
 - (void)popSize:(id)sender { pend_zoom = (int)[sender indexOfSelectedItem]; pending |= 2; }
@@ -977,6 +1142,22 @@ static GSkinMenuTarget *target = nil;
 }
 - (void)clearRecent:(id)sender { [[NSDocumentController sharedDocumentController] clearRecentDocuments:nil]; }
 - (void)importMidi:(id)sender { skin_importmidi(); }
+- (void)voicesPicked:(id)sender
+{
+  int n = [popVoices indexOfSelectedItem] ? 6 : 3;
+  if (n == numchannels) return;
+  if ((n == 3) && extravoiceshavedata())
+  {
+    NSAlert *a = [[NSAlert alloc] init];
+    [a setMessageText:L(@"¿Dejar de lado las voces 4, 5 y 6?", @"Put voices 4, 5 and 6 aside?")];
+    [a setInformativeText:L(@"Tienen notas. Con 3 voces no suenan ni se guardan. Si volvés a 6 voces antes de guardar o de abrir otro proyecto, vuelven tal como estaban; si guardás con 3 voces, se pierden.",
+                            @"They have notes. With 3 voices they are neither played nor saved. Going back to 6 voices before saving or opening another project brings them back as they were; saving with 3 voices loses them.")];
+    [a addButtonWithTitle:L(@"Pasar a 3 voces", @"Change to 3 Voices")];
+    [a addButtonWithTitle:L(@"Cancelar", @"Cancel")];
+    if ([a runModal] != NSAlertFirstButtonReturn) { [popVoices selectItemAtIndex:1]; return; }
+  }
+  pend_voices = n; pending |= 32;
+}
 - (void)songChanged:(id)sender
 {
   SONGSETTINGS s; cabrita_getsettings(&s);
@@ -1060,6 +1241,12 @@ static GSkinMenuTarget *target = nil;
   popChip = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(192, H - 227, 220, 28) pullsDown:NO];
   [popChip addItemsWithTitles:@[ @"6581", @"8580" ]];
   [popChip selectItemAtIndex:s.sidmodel];
+  // Cabrita: voices of the project, beside the chip (both SIDs are the same model)
+  popVoices = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(418, H - 227, 130, 28) pullsDown:NO];
+  [popVoices addItemsWithTitles:@[ L(@"3 voces · 1 SID", @"3 voices · 1 SID"), L(@"6 voces · 2 SID", @"6 voices · 2 SIDs") ]];
+  [popVoices selectItemAtIndex:(numchannels > 3) ? 1 : 0];
+  [popVoices setTarget:self]; [popVoices setAction:@selector(voicesPicked:)];
+  [v addSubview:popVoices];
   fldA4 = [NSTextField textFieldWithString:[NSString stringWithFormat:@"%.2f", s.a4]];
   [fldA4 setFrame:NSMakeRect(194, H - 271, 90, 24)];
   NSTextField *hz = label(@"Hz", [NSFont systemFontOfSize:13], ncol(t->dim), NSTextAlignmentLeft);
@@ -1125,7 +1312,7 @@ static GSkinMenuTarget *target = nil;
   NSTextField *tag = label(L(@"Un tracker para el chip SID de la Commodore 64", @"A tracker for the Commodore 64 SID chip"),
                            [NSFont systemFontOfSize:13], ncol(t->dim), NSTextAlignmentCenter);
   [tag setFrame:NSMakeRect(0, H - 258, W, 20)]; [v addSubview:tag];
-  NSString *ver = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"0.2";
+  NSString *ver = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"0.3";
   NSTextField *vl = label([NSString stringWithFormat:L(@"Versión %@ · Apple Silicon", @"Version %@ · Apple Silicon"), ver],
                           rounded(12, NSFontWeightMedium), ncol(t->accent), NSTextAlignmentCenter);
   [vl setFrame:NSMakeRect(0, H - 282, W, 18)]; [v addSubview:vl];
@@ -1315,7 +1502,7 @@ void skin_setup_menu(void)
     NSMenu *arch = [[NSMenu alloc] initWithTitle:L(@"Archivo", @"File")];
     NSMenu *repr = [[NSMenu alloc] initWithTitle:L(@"Reproducción", @"Playback")];
     struct { NSMenu *m; NSString *t; NSString *k; int key; } items[] = {
-      { arch, L(@"Abrir…", @"Open…"), @"o", SDLK_F10 }, { arch, L(@"Guardar…", @"Save…"), @"s", SDLK_F11 },
+      { arch, L(@"Abrir…", @"Open…"), @"o", SDLK_F10 },
       { arch, L(@"Exportar SID / PRG…", @"Export SID / PRG…"), @"e", SDLK_F9 },
       { repr, L(@"Reproducir desde el principio", @"Play from Start"), @"r", SDLK_F1 },
       { repr, L(@"Reproducir desde la posición", @"Play from Position"), @"y", SDLK_F2 },
@@ -1335,6 +1522,14 @@ void skin_setup_menu(void)
     NSMenuItem *imi = [[NSMenuItem alloc] initWithTitle:L(@"Importar MIDI…", @"Import MIDI…") action:@selector(importMidi:) keyEquivalent:@"m"];
     [imi setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagShift];
     [imi setTarget:target]; [arch insertItem:imi atIndex:2];
+    {
+      // Cabrita: Save writes over the project's file; Save As asks for a name (F11 as always)
+      NSMenuItem *gs = [[NSMenuItem alloc] initWithTitle:L(@"Guardar", @"Save") action:@selector(saveProject:) keyEquivalent:@"s"];
+      NSMenuItem *gc = [[NSMenuItem alloc] initWithTitle:L(@"Guardar como…", @"Save As…") action:@selector(saveProjectAs:) keyEquivalent:@"s"];
+      [gc setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagShift];
+      [gs setTarget:target]; [gc setTarget:target];
+      [arch insertItem:gs atIndex:2]; [arch insertItem:gc atIndex:3];   // after Open Recent
+    }
     {
       static GVerifTarget *vt; extern GVerifTarget *veriftarget_get(void); vt = veriftarget_get();
       NSMenuItem *vi = [[NSMenuItem alloc] initWithTitle:L(@"Verificar proyecto…", @"Check Project…") action:@selector(verify:) keyEquivalent:@"e"];
@@ -1364,6 +1559,21 @@ void skin_setup_menu(void)
   }
 }
 
+// Cabrita: sample rate the default output device is running at (0 if it cannot be read).
+// The editor generates its audio at this rate, so the system does not resample it again.
+int skin_devicerate(void)
+{
+  AudioObjectPropertyAddress a = { kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, 0 };
+  AudioDeviceID dev = 0;
+  UInt32 sz = sizeof dev;
+  Float64 rate = 0;
+  if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, 0, NULL, &sz, &dev) != noErr || !dev) return 0;
+  a.mSelector = kAudioDevicePropertyNominalSampleRate;
+  sz = sizeof rate;
+  if (AudioObjectGetPropertyData(dev, &a, 0, NULL, &sz, &rate) != noErr) return 0;
+  return (int)(rate + 0.5);
+}
+
 int skin_poll(void)
 {
   int r = 0;
@@ -1376,6 +1586,9 @@ int skin_poll(void)
     wheel_acc += (wheel_acc > 0) ? -1 : 1;
     pending |= 4;
   }
+  // Cabrita: the verification ends on another thread: look for it on every poll, not only when
+  // some other window event is pending (it stayed "measuring" until the mouse did something)
+  if (verifpoll()) return 1;
   if (!skin_active || !pending) return 0;
   if ((pending & 1) && pend_theme >= 0 && pend_theme < NTHEMES && pend_theme != theme)
   {
@@ -1389,12 +1602,34 @@ int skin_poll(void)
   {
     zoom = pend_zoom; savecfg(); r |= 2;
   }
+  if (pending & 64)
+  {
+    pending &= ~64;
+    if (skin_saveprojecthook) skin_saveprojecthook(pend_save == 2);
+    pend_save = 0;
+    r |= 1;
+  }
+  if (pending & 32)
+  {
+    // Cabrita: the project changes between one SID and two (the screen follows when it redraws)
+    pending &= ~32;
+    if (!setnumchannels(pend_voices))
+    {
+      NSBeep();
+      NSAlert *a = [[NSAlert alloc] init];
+      [a setMessageText:L(@"No hay patrones libres", @"There are no free patterns")];
+      [a setInformativeText:L(@"Para las voces 4, 5 y 6 hacen falta tres patrones vacíos que no use ninguna voz.",
+                              @"Voices 4, 5 and 6 need three empty patterns that no voice uses.")];
+      [a runModal];
+    }
+    if (popVoices) [popVoices selectItemAtIndex:(numchannels > 3) ? 1 : 0];
+    r |= 1;
+  }
   if (pending & 8)
   {
     cabrita_setsettings(&pend_song);   // tuning, clock, chip... and sound re-init
     pending &= ~8; r |= 1;
   }
-  verifpoll();
   if (pending & 128)
   {
     // a natural tempo was chosen in Song Settings: change the song's starting tempo
@@ -1515,6 +1750,10 @@ const char *TR(const char *english)
         @"CHN %d PATT.%02X": @"CAN %d PATR.%02X",
         @"CH %d PATT %02X": @"C%d PATRÓN %02X",
         @"Untitled project": @"Proyecto sin nombre",
+        @"Could not save the project": @"No se pudo guardar el proyecto",
+        @"Could not save the instrument": @"No se pudo guardar el instrumento",
+        @"Could not open the project": @"No se pudo abrir el proyecto",
+        @"Could not open the recovery copy": @"No se pudo abrir la copia de recuperación",
         @"Packer/Relocator": @"Exportador",
         @"Packer/Relocator - %s": @"Exportador - %s",
         @" PATT. END": @" FIN PATR.",
@@ -2229,7 +2468,7 @@ void skin_importcli(int argc, char **argv)
       char cwd[1024]; if (!getcwd(cwd, sizeof cwd)) cwd[0] = 0;
       NSString *in = [NSString stringWithUTF8String:argv[2]];
       chdir([[in stringByDeletingLastPathComponent] fileSystemRepresentation]);
-      snprintf(songfilename, 60, "%s", [[in lastPathComponent] UTF8String]);
+      snprintf(songfilename, MAX_FILENAME, "%s", [[in lastPathComponent] UTF8String]);
       extern int loadsong(void);
       loadsong();
       chdir(cwd);
@@ -2300,6 +2539,8 @@ static NSDictionary *verif_res = nil;        // key=value from cabrita-sid
 static NSString *verif_err = nil, *verif_wav = nil, *verif_song = nil;
 static int verif_badnotes = 0, verif_mode = 0;   // mode 0 verify, 1 WAV
 static char verif_where[128];
+static int verif_badfilter = 0;                  // Cabrita: filter table rows that wrap the cutoff
+static char verif_filtwhere[160];
 static volatile int verif_done = 0;
 static NSProgressIndicator *verif_spin = nil;
 
@@ -2352,6 +2593,39 @@ static NSDictionary *verifpipeline(NSString *dir, NSString *wav, NSString **err)
     NSRange eq = [line rangeOfString:@"="];
     if (eq.location != NSNotFound) r[[line substringToIndex:eq.location]] = [line substringFromIndex:eq.location + 1];
   }
+  // Cabrita: the late attacks come as voice + frame of the .sid; the editor's own player
+  // (gt2reloc --filas) says which row each voice had read by then: the note is the last row
+  // read at least 2 frames before the attack (hard restart and the .sid's start)
+  NSArray *evs = [r[@"eventos"] length] ? [r[@"eventos"] componentsSeparatedByString:@","] : @[];
+  if ([evs count])
+  {
+    long maxf = 0;
+    for (NSString *e in evs) { long f = [[e substringFromIndex:[e rangeOfString:@"d"].location + 1] longLongValue]; if (f > maxf) maxf = f; }
+    NSString *rows = nil;
+    runtool(@"gt2reloc", @[ @"--filas", @"tema.sng", [NSString stringWithFormat:@"%ld", maxf + 8] ], dir, &rows);
+    NSMutableArray *pos[6];
+    for (int c = 0; c < 6; c++) pos[c] = [NSMutableArray array];
+    for (NSString *line in [rows componentsSeparatedByString:@"\n"])
+    {
+      NSArray *w = [line componentsSeparatedByString:@" "];
+      if ([w count] != 4) continue;
+      int v = [w[1] intValue];
+      if (v >= 1 && v <= 6) [pos[v - 1] addObject:@[ @([w[0] longLongValue]), @([w[2] intValue]), @([w[3] intValue]) ]];
+    }
+    NSMutableArray *found = [NSMutableArray array];
+    for (NSString *e in evs)
+    {
+      NSRange k = [e rangeOfString:@"d"];
+      if (k.location == NSNotFound) continue;
+      int v = [[e substringToIndex:k.location] intValue];
+      long f = [[e substringFromIndex:k.location + 1] longLongValue];
+      if (v < 1 || v > 6) continue;
+      NSArray *best = nil;
+      for (NSArray *p in pos[v - 1]) { if ([p[0] longLongValue] <= f - 2) best = p; else break; }
+      if (best) [found addObject:[NSString stringWithFormat:@"%d:%02X:%02X", v, [best[1] intValue], [best[2] intValue]]];
+    }
+    r[@"ubicaciones"] = [found componentsJoinedByString:@","];
+  }
   if (wav)
   {
     if (runtool(@"cabrita-sid", @[ @"--wav", @"tema.sid", wav ], dir, &out) != 0 ||
@@ -2399,7 +2673,7 @@ static void buildverifwin(int busy)
 {
   const THEME *t = &themes[theme];
   if (!veriftarget) veriftarget = [[GVerifTarget alloc] init];
-  CGFloat W = 640, H = busy ? 230 : (verif_err ? 260 : (verif_mode ? 300 : 590));
+  CGFloat W = 640, H = busy ? 230 : (verif_err ? 260 : (verif_mode ? 300 : 664));
   NSRect old = verifwin ? [verifwin frame] : NSZeroRect;
   [verifwin orderOut:nil];
   NSString *wt = verif_mode ? L(@"Exportar WAV", @"Export WAV") : L(@"Verificar proyecto", @"Check Project");
@@ -2449,13 +2723,14 @@ static void buildverifwin(int busy)
     // notes
     if (!verif_badnotes) verifrow(v, y, W, 0, L(@"Notas", @"Notes"), L(@"Todas las notas caen dentro de la tabla de frecuencias del SID.", @"Every note is inside the SID frequency table."));
     else verifrow(v, y, W, 1, L(@"Notas fuera de rango", @"Notes out of range"),
-                  [NSString stringWithFormat:L(@"%d notas quedan fuera de la tabla al sumar transposición y tabla de ondas, y suenan con una altura cualquiera. La primera: %s.",
-                                               @"%d notes fall outside the table after transpose and wavetable, and play at a random pitch. The first: %s."), verif_badnotes, verif_where]);
+                  [NSString stringWithFormat:L(@"%d notas quedan fuera de la tabla al sumar transposición y tabla de ondas, y suenan con una altura cualquiera. La primera: %@.",
+                                               @"%d notes fall outside the table after transpose and wavetable, and play at a random pitch. The first: %@."), verif_badnotes,
+                   [NSString stringWithUTF8String:verif_where] ?: @""]);
     y -= dy;
     // attacks
     long att = 0, late = 0, maxd = 0;
     NSMutableArray *first = [NSMutableArray array];
-    for (int ch = 1; ch <= 3; ch++)
+    for (int ch = 1; ch <= 6 && r[[NSString stringWithFormat:@"voz%d_ataques", ch]]; ch++)
     {
       att += [r[[NSString stringWithFormat:@"voz%d_ataques", ch]] longLongValue];
       late += [r[[NSString stringWithFormat:@"voz%d_demorados", ch]] longLongValue];
@@ -2467,10 +2742,36 @@ static void buildverifwin(int busy)
     double clk = [r[@"ntsc"] intValue] ? 1022727.0 : 985248.0;
     if (!late) verifrow(v, y, W, 0, L(@"Ataques", @"Attacks"),
                         [NSString stringWithFormat:L(@"Los %@ ataques arrancan a tiempo: no hay bug de ADSR.", @"All %@ attacks start on time: no ADSR bug."), num(att, 0)]);
-    else verifrow(v, y, W, 1, L(@"Ataques demorados (bug de ADSR)", @"Delayed attacks (ADSR bug)"),
-                  [NSString stringWithFormat:L(@"%@ de %@ ataques arrancan hasta %@ ms tarde (%@). Probá otro hard restart en Ajustes del proyecto.",
-                                               @"%@ of %@ attacks start up to %@ ms late (%@). Try another hard restart in Project Settings."),
-                   num(late, 0), num(att, 0), num(maxd * 1000.0 / clk, 0), [first componentsJoinedByString:@", "]]);
+    else
+    {
+      // Cabrita: where the first one is, and the rows are marked in the grid
+      NSArray *u = [r[@"ubicaciones"] length] ? [r[@"ubicaciones"] componentsSeparatedByString:@","] : @[];
+      NSArray *q = [u count] ? [u[0] componentsSeparatedByString:@":"] : nil;
+      if ([q count] == 3)
+        verifrow(v, y, W, 1, L(@"Ataques demorados (bug de ADSR)", @"Delayed attacks (ADSR bug)"),
+                 [NSString stringWithFormat:L(@"%@ de %@ ataques arrancan hasta %@ ms tarde; quedan en rojo en la grilla (el primero: voz %@, patrón %@, fila %@). Probá otro hard restart o un ataque igual al release.",
+                                              @"%@ of %@ attacks start up to %@ ms late; they are red in the grid (the first: voice %@, pattern %@, row %@). Try another hard restart or an attack equal to the release."),
+                  num(late, 0), num(att, 0), num(maxd * 1000.0 / clk, 0), q[0], q[1], q[2]]);
+      else
+        verifrow(v, y, W, 1, L(@"Ataques demorados (bug de ADSR)", @"Delayed attacks (ADSR bug)"),
+                 [NSString stringWithFormat:L(@"%@ de %@ ataques arrancan hasta %@ ms tarde (%@). Probá otro hard restart en Ajustes del proyecto.",
+                                              @"%@ of %@ attacks start up to %@ ms late (%@). Try another hard restart in Project Settings."),
+                  num(late, 0), num(att, 0), num(maxd * 1000.0 / clk, 0), [first componentsJoinedByString:@", "]]);
+    }
+    y -= dy;
+    // Cabrita: filter table rows that take the cutoff past 0 or 255
+    if (!verif_badfilter) verifrow(v, y, W, 0, L(@"Filtro", @"Filter"),
+                                   L(@"Ninguna fila de la tabla de filtro lleva el corte más allá de 0 o de FF.", @"No filter table row takes the cutoff past 0 or FF."));
+    else
+    {
+      NSString *fw = [NSString stringWithUTF8String:verif_filtwhere] ?: @"";
+      NSString *txt = (verif_badfilter == 1)
+        ? [NSString stringWithFormat:L(@"1 fila de la tabla de filtro lleva el corte más allá de 0 o de FF, y el sonido se abre o se cierra de golpe: %@. Queda en rojo en la tabla.",
+                                       @"1 filter table row takes the cutoff past 0 or FF, and the sound opens or closes at once: %@. It is red in the table."), fw]
+        : [NSString stringWithFormat:L(@"%d filas de la tabla de filtro llevan el corte más allá de 0 o de FF, y el sonido se abre o se cierra de golpe (la primera: %@). Quedan en rojo en la tabla.",
+                                       @"%d filter table rows take the cutoff past 0 or FF, and the sound opens or closes at once (the first: %@). They are red in the table."), verif_badfilter, fw];
+      verifrow(v, y, W, 1, L(@"El filtro da la vuelta", @"The filter wraps around"), txt);
+    }
     y -= dy;
     // CPU
     double pct = [r[@"porcentaje_max"] doubleValue];
@@ -2514,7 +2815,7 @@ static NSString *tempdir(void)
 
 static NSString *songtitle(void)
 {
-  NSString *s = [NSString stringWithCString:songfilename encoding:NSISOLatin1StringEncoding];
+  NSString *s = filetext(songfilename);
   return [s length] ? s : L(@"Proyecto sin nombre", @"Untitled project");
 }
 
@@ -2524,6 +2825,7 @@ static void startverify(NSString *wav)
   NSString *dir = tempdir();
   if (!skin_savehook([dir fileSystemRepresentation], "tema.sng")) { NSBeep(); return; }
   verif_badnotes = cabrita_checknotes(verif_where, sizeof verif_where, es());
+  verif_badfilter = cabrita_checkfilter(verif_filtwhere, sizeof verif_filtwhere, es());
   verif_mode = wav != nil; verif_wav = wav; verif_err = nil; verif_res = nil; verif_song = songtitle();
   buildverifwin(1);
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -2556,13 +2858,21 @@ static void askwav(void)
 - (void)wav:(id)sender { askwav(); }
 @end
 
-static void verifpoll(void)
+static int verifpoll(void)
 {
-  if (!__atomic_load_n(&verif_done, __ATOMIC_SEQ_CST)) return;
+  if (!__atomic_load_n(&verif_done, __ATOMIC_SEQ_CST)) return 0;
   verif_done = 0;
+  // Cabrita: mark the rows of the late attacks in the grid (main thread)
+  cabrita_clearmarks();
+  for (NSString *u in ([verif_res[@"ubicaciones"] length] ? [verif_res[@"ubicaciones"] componentsSeparatedByString:@","] : @[]))
+  {
+    NSArray *q = [u componentsSeparatedByString:@":"];
+    if ([q count] == 3) cabrita_setmark((int)strtol([q[1] UTF8String], NULL, 16), (int)strtol([q[2] UTF8String], NULL, 16));
+  }
   BOOL visible = [verifwin isVisible];
   buildverifwin(0);
   if (!visible) [verifwin orderFront:nil];
+  return 1;   // redraw the grid: the marks changed
 }
 
 // cabrita --verificar tema.sng [tema.wav]: the same check with no window (tests, scripts);
@@ -2578,16 +2888,18 @@ static void verifcli(int argc, char **argv)
     [[NSFileManager defaultManager] copyItemAtPath:in toPath:tmp error:nil];
     char cwd[1024]; if (!getcwd(cwd, sizeof cwd)) cwd[0] = 0;
     chdir([dir fileSystemRepresentation]);
-    snprintf(songfilename, 60, "tema.sng");
+    snprintf(songfilename, MAX_FILENAME, "tema.sng");
     extern int loadsong(void);
     loadsong();
     chdir(cwd);
     verif_badnotes = cabrita_checknotes(verif_where, sizeof verif_where, 1);
+    verif_badfilter = cabrita_checkfilter(verif_filtwhere, sizeof verif_filtwhere, 1);
     NSString *wav = argc >= 4 ? [NSString stringWithUTF8String:argv[3]] : nil;
     if (wav && ![wav isAbsolutePath]) wav = [[NSString stringWithUTF8String:cwd] stringByAppendingPathComponent:wav];
     NSString *err = nil;
     NSDictionary *r = verifpipeline(dir, wav, &err);
     printf("notas_fuera=%d %s\n", verif_badnotes, verif_where);
+    printf("filtro_vuelta=%d %s\n", verif_badfilter, verif_filtwhere);
     if (err) { printf("error=%s\n", [err UTF8String]); exit(1); }
     for (NSString *k in [[r allKeys] sortedArrayUsingSelector:@selector(compare:)]) printf("%s=%s\n", [k UTF8String], [r[k] UTF8String]);
     const char *cap = getenv("CABRITA_VERIF_CAPTURA");
@@ -2650,7 +2962,7 @@ static void filltempos(void)
 // in the "beat" color) and force a redraw of the rows whose band appears or disappears.
 void skin_prepareframe(const unsigned *scr, unsigned *prev, int columns)
 {
-  for (int c = 0; c < 3; c++)
+  for (int c = 0; c < NCHN; c++)
     for (int y = 3; y <= 33; y++)
     {
       int beat = 0;
@@ -2698,7 +3010,7 @@ static void tblayout(void)
   int col = 0;
   #define CX(c) (skin_offx + (c) * cw)
   for (int i = 0; i < 4; i++) { tbitems[ntb++] = (TOOLITEM){ CGRectMake(CX(col), y0, 4 * cw, bh), 1 + i, 0 }; col += 4; }
-  int right = cols + 3;                                 // the grid, its two gap columns and the inner margin
+  int right = cols + maingaps() + 1;                    // the grid, its gap columns and the inner margin
   // the tempo display, centered in the toolbar (the edit areas are reached by clicking a box or with Tab)
   int lw = (int)strlen(tb_lcd) + 4;                     // two empty columns on each side of the text
   if (lw < 17) lw = 17;
@@ -2730,12 +3042,36 @@ static void tbtextcells(CGContextRef ctx, NSString *str, int px, int rowtop, int
 
 static void tbsymbol(CGContextRef ctx, NSString *name, CGRect r, RGB col)
 {
-  NSImage *im = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
+  // macOS 11 has no hierarchical colors and an older name for one symbol
+  // (for testing: CABRITA_PROBAR_MACOS11 draws as on macOS 11)
+  static int old11 = -1;
+  if (old11 < 0) old11 = getenv("CABRITA_PROBAR_MACOS11") != NULL;
+  NSImage *im = old11 ? nil : [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
+  if (!im) im = [NSImage imageWithSystemSymbolName:[name stringByReplacingOccurrencesOfString:@"half.filled" withString:@"half.fill"]
+                              accessibilityDescription:nil];
   if (!im) return;
+  NSColor *color = [NSColor colorWithSRGBRed:col.r / 255.0 green:col.g / 255.0 blue:col.b / 255.0 alpha:1];
   NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:chh * 0.52 weight:NSFontWeightSemibold];
-  cfg = [cfg configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithHierarchicalColor:
-         [NSColor colorWithSRGBRed:col.r / 255.0 green:col.g / 255.0 blue:col.b / 255.0 alpha:1]]];
+  int tinted = 0;
+  if (@available(macOS 12.0, *))
+  {
+    if (!old11)
+    {
+      cfg = [cfg configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithHierarchicalColor:color]];
+      tinted = 1;
+    }
+  }
   im = [im imageWithSymbolConfiguration:cfg];
+  if (!tinted)
+  {
+    NSImage *shape = im;
+    im = [NSImage imageWithSize:[shape size] flipped:NO drawingHandler:^BOOL(NSRect r) {
+      [shape drawInRect:r];
+      [color set];
+      NSRectFillUsingOperation(r, NSCompositingOperationSourceIn);
+      return YES;
+    }];
+  }
   NSSize sz = [im size];
   NSRect dr = NSMakeRect(r.origin.x + (r.size.width - sz.width) / 2, r.origin.y + (r.size.height - sz.height) / 2, sz.width, sz.height);
   NSGraphicsContext *old = [NSGraphicsContext currentContext];

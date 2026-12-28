@@ -25,8 +25,10 @@
 
 #define MAX_FILT 64
 #define MAX_STR 32
-#define MAX_INSTR 64
-#define MAX_CHN 3
+#define MAX_INSTR 128   // Cabrita: 127 instrumentos (01-7F); GoatTracker tenía 63
+#define TEMPO_INSTR 63  // el instrumento $3F con AD >= 2 y sin tabla de onda fija el tempo inicial (GoatTracker)
+#define GT2_MAX_INSTR 64 // hasta 63 instrumentos el .sng y el .sid salen como en GoatTracker
+#define MAX_CHN 6      // Cabrita: hasta 6 voces (dos SID); numchannels dice cuántas usa el proyecto
 #define MAX_PATT 208
 #define MAX_TABLES 4
 #define MAX_TABLELEN 255

@@ -51,4 +51,15 @@ int cabrita_editingnames(void);     // the editor is typing names (keys are text
 // one is described in where (e.g. "patrón 0A, fila 12, voz 2: C#8").
 int cabrita_checknotes(char *where, int wherelen, int spanish);
 
+// Filter table rows whose modulation takes the cutoff past 0 or 255 (it wraps to the other
+// end). Returns how many; marks them in cabrita_filtwrap (row - 1); the first is described
+// in where.
+int cabrita_checkfilter(char *where, int wherelen, int spanish);
+extern unsigned char cabrita_filtwrap[];
+
+// Pattern rows marked by Verify Project (attacks the .sid starts late)
+void cabrita_clearmarks(void);
+void cabrita_setmark(int patt, int row);
+int cabrita_ismarked(int patt, int row);
+
 #endif

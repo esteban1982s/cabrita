@@ -30,6 +30,7 @@ const char *skin_themename(void);
 // Menu bar (Preferences…, View > Theme / Size) and pending changes from it.
 void skin_setup_menu(void);
 int skin_poll(void);     // bit 0: redraw, bit 1: video re-init
+int skin_devicerate(void);   // Cabrita: sample rate of the default output device (0 = unknown)
 // Surface size including the margin around the grid, and the grid offset inside it.
 extern int skin_surfw, skin_surfh, skin_offx, skin_offy;
 // Paints the whole background (margins included); used on full redraws.
@@ -68,12 +69,21 @@ void skin_drawtoolbar(void *sdlsurface);                                       /
 // Opening files from the Finder (double click), drag and drop and Open Recent.
 #if GSKIN_AVAILABLE
 extern void (*skin_openhook)(const char *path);   // set by the editor: loads a .sng / .ins
+extern int (*skin_saveprojecthook)(int asname);    // set by the editor: Save (0) / Save As (1) the project
+int skin_asksave(const char *name, int quitting);  // unsaved changes: 0 save, 1 don't save, 2 cancel
+void skin_alert(const char *title, const char *detail);
+int skin_askrecover(const char *name, long when);  // a recovery copy: 0 recover, 1 not now, 2 discard
+const char *skin_gridname(const char *name);      // a file name as the grid can show it
 void skin_recent(const char *path);               // adds a file to Open Recent
 void skin_importcli(int argc, char **argv);       // --importar-midi: no window, exits
 extern int (*skin_savehook)(const char *dir, const char *name);   // set by the editor: saves a copy of the song
 extern int (*skin_tempohook)(int a, int b);   // set by the editor: starting tempo (frames per row, a/b alternating)
 #else
 #define skin_recent(p)
+#define skin_gridname(n) (n)
+#define skin_asksave(n, q) 1
+#define skin_alert(t, d)
+#define skin_askrecover(n, w) 1
 #endif
 
 // Screen text translation (Spanish when the system language is Spanish).

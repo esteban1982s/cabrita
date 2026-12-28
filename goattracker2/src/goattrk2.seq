@@ -1,5 +1,7 @@
 player.s
 altplayer.s
+player2.s
+altplayer2.s
 chargen.bin
 palette.bin
 bcursor.bin

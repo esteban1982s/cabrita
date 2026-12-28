@@ -7,82 +7,26 @@
 
 #define GSOUND_C
 
-#ifdef __WIN32__
-#include <windows.h>
-#endif
 
 #include "goattrk2.h"
 #include "gcabrita.h"
 
 // General / reSID output
 int playspeed;
-int usehardsid = 0;
-int usecatweasel = 0;
 int initted = 0;
 int firsttimeinit = 1;
 unsigned framerate = PALFRAMERATE;
 Sint16 *buffer = NULL;
+Sint16 *buffer2 = NULL;   // Cabrita: segundo SID (proyectos de 6 voces)
 FILE *writehandle = NULL;
 
 void sound_playrout(void);
 void sound_mixer(Sint32 *dest, unsigned samples);
-Uint32 sound_timer(Uint32 interval);
 
-#ifdef __WIN32__
-
-// Win32 HardSID output
-typedef void (CALLBACK* lpWriteToHardSID)(Uint8 DeviceID, Uint8 SID_reg, Uint8 Data);
-typedef Uint8 (CALLBACK* lpReadFromHardSID)(Uint8 DeviceID, Uint8 SID_reg);
-typedef void (CALLBACK* lpInitHardSID_Mapper)(void);
-typedef void (CALLBACK* lpMuteHardSID_Line)(int Mute);
-typedef void (CALLBACK* lpHardSID_Delay)(Uint8 DeviceID, Uint16 Cycles);
-typedef void (CALLBACK* lpHardSID_Write)(Uint8 DeviceID, Uint16 Cycles, Uint8 SID_reg, Uint8 Data);
-typedef void (CALLBACK* lpHardSID_Flush)(Uint8 DeviceID);
-typedef void (CALLBACK* lpHardSID_SoftFlush)(Uint8 DeviceID);
-typedef boolean (CALLBACK* lpHardSID_Lock)(Uint8 DeviceID);
-lpWriteToHardSID WriteToHardSID = NULL;
-lpReadFromHardSID ReadFromHardSID = NULL;
-lpInitHardSID_Mapper InitHardSID_Mapper = NULL;
-lpMuteHardSID_Line MuteHardSID_Line = NULL;
-lpHardSID_Delay HardSID_Delay = NULL;
-lpHardSID_Write HardSID_Write = NULL;
-lpHardSID_Flush HardSID_Flush = NULL;
-lpHardSID_SoftFlush HardSID_SoftFlush = NULL;
-lpHardSID_Lock HardSID_Lock = NULL;
-HINSTANCE hardsiddll = 0;
-int dll_initialized = FALSE;
-// Cycle-exact HardSID support
-int cycleexacthardsid = FALSE;
-SDL_Thread* playerthread = NULL;
-SDL_mutex* flushmutex = NULL;
-volatile int runplayerthread = FALSE;
-volatile int flushplayerthread = FALSE;
-volatile int suspendplayroutine = FALSE;
-int sound_thread(void *userdata);
-
-void InitHardDLL(void);
-
-// Win32 CatWeasel MK3 PCI output
-#define SID_SID_PEEK_POKE   CTL_CODE(FILE_DEVICE_SOUND,0x0800UL + 1,METHOD_BUFFERED,FILE_ANY_ACCESS)
-HANDLE catweaselhandle;
-
-#else
-
-// Unix HardSID & CatWeasel output
-int hardsidfd = -1;
-int catweaselfd = -1;
-
-#endif
-
-int sound_init(unsigned b, unsigned mr, unsigned writer, unsigned hardsid, unsigned model, unsigned ntsc, unsigned multiplier, unsigned catweasel, unsigned interpolate, unsigned customclockrate)
+// Cabrita: GoatTracker could also play through a real SID on a HardSID or CatWeasel card
+// (Windows and Linux drivers); none exists for macOS and that code was removed.
+int sound_init(unsigned b, unsigned mr, unsigned writer, unsigned model, unsigned ntsc, unsigned multiplier, unsigned interpolate, unsigned customclockrate)
 {
-  int c;
-
-  #ifdef __WIN32__
-  if (!flushmutex)
-      flushmutex = SDL_CreateMutex();
-  #endif
-
   sound_uninit();
 
   if (multiplier)
@@ -112,95 +56,10 @@ int sound_init(unsigned b, unsigned mr, unsigned writer, unsigned hardsid, unsig
     }
   }
 
-  if (hardsid)
-  {
-    #ifdef __WIN32__
-    InitHardDLL();
-    if (dll_initialized)
-    {
-      usehardsid = hardsid;
-      if (cycleexacthardsid) {
-        HardSID_Lock(usehardsid-1);
-        HardSID_Flush(usehardsid-1);
-        HardSID_Write(usehardsid-1, SIDWRITEDELAY, 0, 0x00);
-        Sleep(300);
-      }
-      for (c = 0; c < NUMSIDREGS; c++)
-      {
-        sidreg[c] = 0;
-        if (cycleexacthardsid) {
-            HardSID_Write(usehardsid-1, SIDWRITEDELAY, c, 0x00);
-        }
-        else {
-            WriteToHardSID(usehardsid-1, c, 0x00);
-        }
-      }
-      if (cycleexacthardsid) {
-        HardSID_SoftFlush(usehardsid-1);
-      }
-      else {
-        MuteHardSID_Line(FALSE);
-      }
-    }
-    else return 0;
-    if (!cycleexacthardsid)
-    {
-      SDL_SetTimer(1000 / framerate, sound_timer);
-    }
-    else
-    {
-      runplayerthread = TRUE;
-      playerthread = SDL_CreateThread(sound_thread, NULL);
-      if (!playerthread) return 0;
-    }
-    #else
-    char filename[80];
-    sprintf(filename, "/dev/sid%d", hardsid-1);
-    hardsidfd = open(filename, O_WRONLY, S_IREAD|S_IWRITE);
-    if (hardsidfd >= 0)
-    {
-      usehardsid = hardsid;
-      for (c = 0; c < NUMSIDREGS; c++)
-      {
-        Uint32 dataword = c << 8;
-        write(hardsidfd, &dataword, 4);
-      }
-    }
-    else return 0;
-    SDL_SetTimer(1000 / framerate, sound_timer);
-    #endif
-
-    goto SOUNDOK;
-  }
-
-  if (catweasel)
-  {
-    #ifdef __WIN32__
-    catweaselhandle = CreateFile("\\\\.\\SID6581_1", GENERIC_READ, FILE_SHARE_WRITE|FILE_SHARE_READ, 0L,
-      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0L);
-    if (catweaselhandle == INVALID_HANDLE_VALUE)
-      return 0;
-    #else
-    catweaselfd = open("/dev/sid", O_WRONLY);
-    if (catweaselfd < 0)
-      catweaselfd = open("/dev/misc/sid", O_WRONLY);
-    if (catweaselfd < 0)
-      return 0;
-    #ifndef __amigaos__
-    if (ntsc)
-      ioctl(catweaselfd, CWSID_IOCTL_NTSC);
-    else
-      ioctl(catweaselfd, CWSID_IOCTL_PAL);
-    #endif
-    #endif
-
-    usecatweasel = 1;
-    SDL_SetTimer(1000 / framerate, sound_timer);
-    goto SOUNDOK;
-  }
-
   if (!buffer) buffer = (Sint16*)malloc(MIXBUFFERSIZE * sizeof(Sint16));
   if (!buffer) return 0;
+  if (!buffer2) buffer2 = (Sint16*)malloc(MIXBUFFERSIZE * sizeof(Sint16));
+  if (!buffer2) return 0;
 
   if (writer)
     writehandle = fopen("sidaudio.raw", "wb");
@@ -213,7 +72,10 @@ int sound_init(unsigned b, unsigned mr, unsigned writer, unsigned hardsid, unsig
 
   if (firsttimeinit)
   {
-    if (!snd_init(mr, SIXTEENBIT|MONO, b, 1, 0)) return 0;
+    // Cabrita: the device is stereo (6 voices: SID 1 left, SID 2 right; 3 voices: the same
+    // signal on both sides, as before); mono if the system does not give stereo
+    if (!snd_init(mr, SIXTEENBIT|STEREO, b, 1, 0))
+      if (!snd_init(mr, SIXTEENBIT|MONO, b, 1, 0)) return 0;
     firsttimeinit = 0;
   }
   playspeed = snd_mixrate;
@@ -223,15 +85,12 @@ int sound_init(unsigned b, unsigned mr, unsigned writer, unsigned hardsid, unsig
   snd_player = &sound_playrout;
   snd_setcustommixer(sound_mixer);
 
-  SOUNDOK:
   initted = 1;
   return 1;
 }
 
 void sound_uninit(void)
 {
-  int c;
-
   if (!initted) return;
   initted = 0;
 
@@ -239,28 +98,8 @@ void sound_uninit(void)
   // not mixing stuff anymore, and we can safely delete related structures
   SDL_Delay(50);
 
-  if (usehardsid || usecatweasel)
-  {
-    #ifdef __WIN32__
-    if (!playerthread)
-    {
-      SDL_SetTimer(0, NULL);
-    }
-    else
-    {
-      runplayerthread = FALSE;
-      SDL_WaitThread(playerthread, NULL);
-      playerthread = NULL;
-    }
-    #else
-    SDL_SetTimer(0, NULL);
-    #endif
-  }
-  else
-  {
-      snd_setcustommixer(NULL);
-    snd_player = NULL;
-  }
+  snd_setcustommixer(NULL);
+  snd_player = NULL;
 
   if (writehandle)
   {
@@ -272,69 +111,14 @@ void sound_uninit(void)
   {
     free(buffer);
     buffer = NULL;
+    if (buffer2) free(buffer2);
+    buffer2 = NULL;
   }
 
-  if (usehardsid)
-  {
-    #ifdef __WIN32__
-    for (c = 0; c < NUMSIDREGS; c++)
-    {
-        if (cycleexacthardsid) {
-            HardSID_Write(usehardsid-1, SIDWRITEDELAY, c, 0x00);
-        }
-        else {
-            WriteToHardSID(usehardsid-1, c, 0x00);
-        }
-    }
-    MuteHardSID_Line(TRUE);
-    #else
-    if (hardsidfd >= 0)
-    {
-      for (c = 0; c < NUMSIDREGS; c++)
-      {
-        Uint32 dataword = c << 8;
-        write(hardsidfd, &dataword, 4);
-      }
-      close(hardsidfd);
-      hardsidfd = -1;
-    }
-    #endif
-  }
-
-  if (usecatweasel)
-  {
-    #ifdef __WIN32__
-    DWORD w;
-    unsigned char buf[NUMSIDREGS * 2];
-    for (w = 0; w < NUMSIDREGS; w++)
-    {
-      buf[w*2] = 0x18 - w;
-      buf[w*2+1] = 0;
-    }
-    DeviceIoControl(catweaselhandle, SID_SID_PEEK_POKE, buf, sizeof(buf), 0L, 0UL, &w, 0L);
-    CloseHandle(catweaselhandle);
-    catweaselhandle = INVALID_HANDLE_VALUE;
-    #else
-    if (catweaselfd >= 0)
-    {
-      unsigned char buf[NUMSIDREGS];
-      memset(buf, 0, sizeof(buf));
-      lseek(catweaselfd, 0, SEEK_SET);
-      write(catweaselfd, buf, sizeof(buf));
-      close(catweaselfd);
-      catweaselfd = -1;
-    }
-    #endif
-  }
 }
 
 void sound_suspend(void)
 {
-  #ifdef __WIN32__
-  SDL_LockMutex(flushmutex);
-  suspendplayroutine = TRUE;
-  SDL_UnlockMutex(flushmutex);
-  #endif
 }
 
 // ---- Cabrita: screen in step with the audio
@@ -364,7 +148,7 @@ static void recordview(void)
   int c;
   v->sample = mixedsamples;
   v->gen = viewgen;
-  for (c = 0; c < MAX_CHN; c++)
+  for (c = 0; c < numchannels; c++)
   {
     v->pattptr[c] = chn[c].pattptr;
     v->pattnum[c] = chn[c].pattnum;
@@ -425,190 +209,60 @@ int sound_getview(PLAYVIEW *out)
 void sound_flush(void)
 {
   viewgen++;   // Cabrita: a new playback, forget the frames of the previous one
-  #ifdef __WIN32__
-  SDL_LockMutex(flushmutex);
-  flushplayerthread = TRUE;
-  SDL_UnlockMutex(flushmutex);
-  #endif
 }
 
-Uint32 sound_timer(Uint32 interval)
-{
-  if (!initted) return interval;
-  sound_playrout();
-  return interval;
-}
 
-#ifdef __WIN32__
-int sound_thread(void *userdata)
-{
-  unsigned long flush_cycles_interactive = hardsidbufinteractive * 1000; /* 0 = flush off for interactive mode*/
-  unsigned long flush_cycles_playback = hardsidbufplayback * 1000; /* 0 = flush off for playback mode*/
-  unsigned long cycles_after_flush = 0;
-  boolean interactive;
-
-  while (runplayerthread)
-  {
-    unsigned cycles = 1000000 / framerate; // HardSID should be clocked at 1MHz
-    int c;
-
-    if (flush_cycles_interactive > 0 || flush_cycles_playback > 0)
-    {
-      cycles_after_flush += cycles;
-    }
-
-    // Do flush if starting playback, stopping playback, starting an interactive note etc.
-    if (flushplayerthread)
-    {
-      SDL_LockMutex(flushmutex);
-      if (HardSID_Flush)
-      {
-        HardSID_Flush(usehardsid-1);
-      }
-      // Can clear player suspend now (if set)
-      suspendplayroutine = FALSE;
-      flushplayerthread = FALSE;
-      SDL_UnlockMutex(flushmutex);
-
-      SDL_Delay(0);
-    }
-
-    if (!suspendplayroutine) playroutine();
-
-    interactive = !(boolean)recordmode /* jam mode */ || !(boolean)isplaying();
-
-    for (c = 0; c < NUMSIDREGS; c++)
-    {
-      unsigned o = sid_getorder(c,editorInfo.adparam);
-
-      HardSID_Write(usehardsid-1, SIDWRITEDELAY, o, sidreg[o]);
-      cycles -= SIDWRITEDELAY;
-    }
-
-    // Now wait the rest of frame
-    while (cycles)
-    {
-      unsigned runnow = cycles;
-      if (runnow > 65535) runnow = 65535;
-      HardSID_Delay(usehardsid-1, runnow);
-      cycles -= runnow;
-    }
-
-      if ((flush_cycles_interactive>0 && interactive && cycles_after_flush>=flush_cycles_interactive) ||
-          (flush_cycles_playback>0 && !interactive && cycles_after_flush>=flush_cycles_playback))
-    {
-      if (HardSID_SoftFlush)
-        HardSID_SoftFlush(usehardsid-1);
-          cycles_after_flush = 0;
-    }
-  }
-
-  unsigned r;
-
-  for (r = 0; r < NUMSIDREGS; r++)
-  {
-    HardSID_Write(usehardsid-1, SIDWRITEDELAY, r, 0);
-  }
-  if (HardSID_SoftFlush)
-    HardSID_SoftFlush(usehardsid-1);
-
-  return 0;
-}
-#endif
 
 void sound_playrout(void)
 {
-  int c;
-
   playroutine();
   recordview();
-  if (usehardsid)
-  {
-    #ifdef __WIN32__
-    for (c = 0; c < NUMSIDREGS; c++)
-    {
-      unsigned o = sid_getorder(c, editorInfo.adparam);
-        if (cycleexacthardsid) {
-            HardSID_Write(usehardsid-1, SIDWRITEDELAY, o, sidreg[o]);
-        }
-        else {
-            WriteToHardSID(usehardsid-1, o, sidreg[o]);
-        }
-    }
-    #else
-    for (c = 0; c < NUMSIDREGS; c++)
-    {
-      unsigned o = sid_getorder(c, editorInfo.adparam);
-      Uint32 dataword = (o << 8) | sidreg[o];
-      write(hardsidfd, &dataword, 4);
-    }
-    #endif
-  }
-  else if (usecatweasel)
-  {
-    #ifdef __WIN32__
-    DWORD w;
-    unsigned char buf[NUMSIDREGS * 2];
-
-    for(w = 0; w < NUMSIDREGS; w++)
-    {
-      unsigned o = sid_getorder(w, editorInfo.adparam);
-
-      buf[w*2] = o;
-      buf[w*2+1] = sidreg[o];
-    }
-    DeviceIoControl(catweaselhandle, SID_SID_PEEK_POKE, buf, sizeof(buf), 0L, 0UL, &w, 0L);
-    #else
-    for (c = 0; c < NUMSIDREGS; c++)
-    {
-      unsigned o = sid_getorder(c, editorInfo.adparam);
-
-      lseek(catweaselfd, o, SEEK_SET);
-      write(catweaselfd, &sidreg[o], 1);
-    }
-    #endif
-  }
 }
 
 void sound_mixer(Sint32 *dest, unsigned samples)
 {
   int c;
+  int stereo = (snd_mixmode & STEREO) != 0;
 
   if (!initted) return;
   if (samples > MIXBUFFERSIZE) return;
   if (!buffer) return;
 
-  sid_fillbuffer(buffer, samples,editorInfo.adparam);
   countmixed(samples);
+  sid_stopped = !isplaying();   // Cabrita: a chip at rest may leave out what only matters while playing
+  if (numchannels > 3)
+  {
+    // Cabrita: 6 voices. SID 1 to the left and SID 2 to the right (as in GoatTracker Stereo,
+    // the exported .sid and cabrita-sid's WAV); both summed if the device is mono.
+    // The raw writer keeps one channel: the sum.
+    sid_fillbuffer2(buffer, buffer2, samples, editorInfo.adparam);
+    if (stereo)
+      for (c = 0; c < samples; c++)
+      {
+        dest[2*c] = buffer[c];
+        dest[2*c+1] = buffer2[c];
+      }
+    else
+      for (c = 0; c < samples; c++)
+        dest[c] = buffer[c] + buffer2[c];
+    if (writehandle)
+      for (c = 0; c < samples; c++)
+      {
+        Sint32 v = buffer[c] + buffer2[c];
+        Sint16 m = (Sint16)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+        fwrite(&m, sizeof m, 1, writehandle);
+      }
+    return;
+  }
+  sid_fillbuffer(buffer, samples,editorInfo.adparam);
   if (writehandle)
     fwrite(buffer, samples * sizeof(Uint16), 1, writehandle);
 
-  for (c = 0; c < samples; c++)
-    dest[c] = buffer[c];
+  if (stereo)
+    for (c = 0; c < samples; c++)
+      dest[2*c] = dest[2*c+1] = buffer[c];
+  else
+    for (c = 0; c < samples; c++)
+      dest[c] = buffer[c];
 }
 
-#ifdef __WIN32__
-void InitHardDLL()
-{
-  if (!(hardsiddll=LoadLibrary("HARDSID.DLL"))) return;
-
-  WriteToHardSID = (lpWriteToHardSID) GetProcAddress(hardsiddll, "WriteToHardSID");
-  ReadFromHardSID = (lpReadFromHardSID) GetProcAddress(hardsiddll, "ReadFromHardSID");
-  InitHardSID_Mapper = (lpInitHardSID_Mapper) GetProcAddress(hardsiddll, "InitHardSID_Mapper");
-  MuteHardSID_Line = (lpMuteHardSID_Line) GetProcAddress(hardsiddll, "MuteHardSID_Line");
-
-  if (!WriteToHardSID) return;
-
-  // Try to get cycle-exact interface
-  HardSID_Delay = (lpHardSID_Delay) GetProcAddress(hardsiddll, "HardSID_Delay");
-  HardSID_Write = (lpHardSID_Write) GetProcAddress(hardsiddll, "HardSID_Write");
-  HardSID_Flush = (lpHardSID_Flush) GetProcAddress(hardsiddll, "HardSID_Flush");
-  HardSID_SoftFlush = (lpHardSID_SoftFlush) GetProcAddress(hardsiddll, "HardSID_SoftFlush");
-  HardSID_Lock = (lpHardSID_Lock) GetProcAddress(hardsiddll, "HardSID_Lock");
-  if ((HardSID_Delay) && (HardSID_Write) && (HardSID_Flush) && (HardSID_SoftFlush) && (HardSID_Lock))
-    cycleexacthardsid = TRUE;
-
-  InitHardSID_Mapper();
-  dll_initialized = TRUE;
-}
-#endif

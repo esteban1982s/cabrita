@@ -12,11 +12,22 @@ extern char authorname[MAX_STR];
 extern char copyrightname[MAX_STR];
 extern int pattlen[MAX_PATT];
 extern int songlen[MAX_SONGS][MAX_CHN];
+extern int numchannels;          // Cabrita: voces del proyecto, 3 (un SID) o 6 (dos SID)
+int songhasdata(int s);
+int setnumchannels(int n);        // Cabrita: pasa el proyecto a 3 o 6 voces (0 = no hay patrones libres)
+int extravoiceshavedata(void);
+extern char loadedsongdir[];      // Cabrita: carpeta del archivo del proyecto
+void marksongsaved(void);         // Cabrita: el proyecto queda como está en disco
+int songmodified(void);           // Cabrita: hay cambios sin guardar
+void getsavedstate(unsigned long long *h);
+void setsavedstate(unsigned long long h);    // Cabrita: las voces 4-6 tienen algo escrito           // Cabrita: todas las voces del proyecto tienen lista de orden
 extern int highestusedpattern;
 extern int highestusedinstr;
 #endif
 
-void loadsong(void);
+int loadsong(void);                // Cabrita: 1 = loaded
+int cabrita_writesong(const char *path);   // Cabrita: writes the .sng; the file is whole or as it was
+unsigned long long songhash(void);
 void mergesong(void);
 void loadinstrument(void);
 int savesong(void);

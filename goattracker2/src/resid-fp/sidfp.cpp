@@ -25,6 +25,12 @@
 #ifdef __SSE__
 #include <xmmintrin.h>
 #endif
+// Cabrita: Apple Silicon (arm64). The resampling filter is one long dot product per output
+// sample; without this it ran one float at a time (the vector code was only for Intel SSE).
+#if defined(__ARM_NEON) && defined(__aarch64__)
+#include <arm_neon.h>
+#define CABRITA_NEON 1
+#endif
 
 /* tables used by voice/wavegen/envgen */
 float dac[12];
@@ -662,6 +668,25 @@ static float convolve(const float *a, const float *b, int n)
     /* save slot 0 to out_tmp, which is now 0+1+2+3 */
     _mm_store_ss(&out_tmp, out4);
     out += out_tmp;
+#elif defined(CABRITA_NEON)
+    // four accumulators of four floats, fused multiply-add: 16 taps per turn
+    float32x4_t s0 = vdupq_n_f32(0.f), s1 = s0, s2 = s0, s3 = s0;
+    while (n >= 16) {
+        s0 = vfmaq_f32(s0, vld1q_f32(a), vld1q_f32(b));
+        s1 = vfmaq_f32(s1, vld1q_f32(a + 4), vld1q_f32(b + 4));
+        s2 = vfmaq_f32(s2, vld1q_f32(a + 8), vld1q_f32(b + 8));
+        s3 = vfmaq_f32(s3, vld1q_f32(a + 12), vld1q_f32(b + 12));
+        a += 16;
+        b += 16;
+        n -= 16;
+    }
+    while (n >= 4) {
+        s0 = vfmaq_f32(s0, vld1q_f32(a), vld1q_f32(b));
+        a += 4;
+        b += 4;
+        n -= 4;
+    }
+    out += vaddvq_f32(vaddq_f32(vaddq_f32(s0, s1), vaddq_f32(s2, s3)));
 #endif
     while (n --)
         out += (*(a ++)) * (*(b ++));

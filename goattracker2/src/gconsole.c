@@ -38,7 +38,7 @@ unsigned mousepixely = 0;
 unsigned oldmousepixelx = 0xffffffff;
 unsigned oldmousepixely = 0xffffffff;
 int mouseheld = 0;
-int region[MAX_ROWS];
+int region[MAX_SCRROWS];
 int fontwidth = 8;
 int fontheight = 14;
 int mousesizex = 11;
@@ -56,6 +56,90 @@ inline void setcharcolor(unsigned *dptr, short ch, short color)
 inline void setcolor(unsigned *dptr, short color)
 {
   *dptr = (*dptr & 0xffff) | (color << 16);
+}
+
+// ------------------------------------------------------------------ Cabrita: grid of six voices
+
+int scrextrax = 0, scrextray = 0, scrcolumns = MAX_COLUMNS, scrrows = MAX_ROWS;
+#define SCR_SIDE 47          // virtual columns from here on belong to the right column
+#define SCR_CENTER (SCR_EXTRAX / 2)   // other screens: centered on the wider grid
+
+int scr_x(int x, int y)
+{
+  if (x >= SCR_RAW) return x - SCR_RAW;
+  if (!scrextrax) return x;
+  if (!skin_mainscreen) return x + SCR_CENTER;
+  if ((y < MAX_ROWS - 2) && (x >= SCR_SIDE)) return x + scrextrax;
+  return x;
+}
+
+int scr_y(int x, int y)
+{
+  if (x >= SCR_RAW || !scrextray || !skin_mainscreen) return y;
+  if (y >= MAX_ROWS - 2) return y + scrextray;                 // bottom bar
+  if ((x >= SCR_SIDE) && (y >= 6)) return y + scrextray;       // below the order list
+  return y;
+}
+
+float scr_fx(float x, float y)
+{
+  if (x >= SCR_RAW - 0.5f) return x - SCR_RAW;
+  if (!scrextrax) return x;
+  if (!skin_mainscreen) return x + SCR_CENTER;
+  if ((y < MAX_ROWS - 2) && (x >= SCR_SIDE - 0.5f)) return x + scrextrax;
+  return x;
+}
+
+float scr_fy(float x, float y)
+{
+  if (x >= SCR_RAW - 0.5f || !scrextray || !skin_mainscreen) return y;
+  if (y >= MAX_ROWS - 2) return y + scrextray;
+  if ((x >= SCR_SIDE - 0.5f) && (y >= 5.99f)) return y + scrextray;
+  if ((x < SCR_SIDE - 0.5f) && (y >= 33.99f)) return y + scrextray;     // foot of the channels
+  return y;
+}
+
+// From a cell of the grid to the editor's coordinates (for the mouse)
+void scr_unmap(int rx, int ry, int *vx, int *vy)
+{
+  *vx = rx; *vy = ry;
+  if (!scrextrax) return;
+  if (!skin_mainscreen)
+  {
+    *vx = (rx >= SCR_CENTER) ? rx - SCR_CENTER : SCR_RAW - 1;
+    if (ry >= MAX_ROWS) *vy = MAX_ROWS - 1;
+    return;
+  }
+  if (ry >= MAX_ROWS - 2 + scrextray) { *vy = ry - scrextray; return; }   // bottom bar: real columns
+  if (rx < SCR_SIDE - 1) { if (ry > 33) *vy = 34; return; }                // channels 1-3
+  if (rx < SCR_SIDE - 1 + scrextrax) { *vx = SCR_RAW + rx; return; }      // channels 4-6: real
+  if ((ry >= 6) && (ry <= 8)) { *vx = SCR_RAW + rx; return; }             // order list, voices 4-6: real
+  *vx = rx - scrextrax;
+  if (ry >= 9) *vy = ry - scrextray;
+}
+
+static int skin_reinit(void);
+
+// Grid for the loaded project: 3 voices as always, 6 voices wider and taller
+void setscreenlayout(void)
+{
+  int ex = (numchannels > 3) ? SCR_EXTRAX : 0;
+  if (!gfxinitted || ex == scrextrax) return;
+  scrextrax = ex;
+  scrextray = ex ? SCR_EXTRAY : 0;
+  scrcolumns = MAX_COLUMNS + scrextrax;
+  scrrows = MAX_ROWS + scrextray;
+  {
+    int c;
+    for (c = 0; c < MAX_SCRCOLUMNS * MAX_SCRROWS; c++) setcharcolor(&scrbuffer[c], 0x20, 0x7);
+    memset(prevscrbuffer, 0xff, MAX_SCRCOLUMNS * MAX_SCRROWS * sizeof(unsigned));
+  }
+  if (skin_active) skin_reinit();
+  else
+  {
+    gfx_init(scrcolumns * fontwidth, scrrows * fontheight, 60, 0);
+    gfx_redraw = 1;
+  }
 }
 
 int initscreen(void)
@@ -82,8 +166,8 @@ int initscreen(void)
   if (!skin_active) initicon();     // macOS skin: the Dock shows the app icon
 
   {
-    int sw = skin_active ? skin_surfw : MAX_COLUMNS * fontwidth;
-    int sh = skin_active ? skin_surfh : MAX_ROWS * fontheight;
+    int sw = skin_active ? skin_surfw : scrcolumns * fontwidth;
+    int sh = skin_active ? skin_surfh : scrrows * fontheight;
     if (!gfx_init(sw, sh, 60, 0))
     {
       win_fullscreen = 0;
@@ -92,8 +176,8 @@ int initscreen(void)
     }
   }
 
-  scrbuffer = (unsigned*)malloc(MAX_COLUMNS * MAX_ROWS * sizeof(unsigned));
-  prevscrbuffer = (unsigned*)malloc(MAX_COLUMNS * MAX_ROWS * sizeof(unsigned));
+  scrbuffer = (unsigned*)malloc(MAX_SCRCOLUMNS * MAX_SCRROWS * sizeof(unsigned));
+  prevscrbuffer = (unsigned*)malloc(MAX_SCRCOLUMNS * MAX_SCRROWS * sizeof(unsigned));
   if ((!scrbuffer) || (!prevscrbuffer)) return 0;
 
   memset(region, 0, sizeof region);
@@ -114,7 +198,7 @@ int initscreen(void)
 
   if (skin_active)
   {
-    if (skin_init(gfx_screen, MAX_COLUMNS, MAX_ROWS, chardata))
+    if (skin_init(gfx_screen, scrcolumns, scrrows, chardata))
       win_setmousemode(MOUSE_ALWAYS_VISIBLE);     // crisp system pointer
   }
 
@@ -217,7 +301,7 @@ void clearscreen(void)
   skin_mainscreen = 0;
   skin_panels_clear();      // each screen declares its own boxes after clearing
 
-  for (c = 0; c < MAX_ROWS * MAX_COLUMNS; c++)
+  for (c = 0; c < scrrows * scrcolumns; c++)
   {
     setcharcolor(dptr, 0x20, 0x7);
     dptr++;
@@ -226,12 +310,16 @@ void clearscreen(void)
 
 void printtext(int x, int y, int color, const char *text)
 {
-  unsigned *dptr = scrbuffer + (x + y * MAX_COLUMNS);
+  unsigned *dptr, *dend;
+  int rx = scr_x(x, y), ry = scr_y(x, y);
 
   if (!gfxinitted) return;
-  if (y < 0) return;
-  if (y >= MAX_ROWS) return;
-  while (*text)
+  if (ry < 0) return;
+  if (ry >= scrrows) return;
+  if (rx < 0) return;
+  dptr = scrbuffer + (rx + ry * scrcolumns);
+  dend = scrbuffer + (ry + 1) * scrcolumns;
+  while ((*text) && (dptr < dend))
   {
     unsigned char c = (unsigned char)*text;
     // UTF-8 letters of the Latin-1 range (á, ñ, ¿...) become one cell
@@ -266,6 +354,8 @@ void printtextc(int y, int color, const char *text)
 
   // messages centered on a screen of their own (errors, warnings) get a box
   if (skin_active && !skin_mainscreen) skin_box(x - 1, y - 1, x + textcells(text), y + 1, 0);
+  // Cabrita: on the main screen of six voices, centered on the whole grid
+  if (skin_mainscreen && scrextrax) x = SCR_RAW + (scrcolumns - textcells(text)) / 2;
   printtext(x, y, color, text);
 }
 
@@ -278,8 +368,8 @@ void printtextcp(int cp, int y, int color, const char *text)
   if ((y >= 35) && (skin_active))
   {
     // clear the middle of the bottom bar (meters and notes) so the question stands alone
-    printblank(20, 35, 58);
-    printblank(20, 36, 58);
+    printblank(20, 35, scrextrax ? 79 : 58);   // six voices: the meters reach column 98
+    printblank(20, 36, scrextrax ? 79 : 58);
     bottomprompt = 1;
   }
 
@@ -287,32 +377,40 @@ void printtextcp(int cp, int y, int color, const char *text)
 }
 
 
+// Cabrita: a run of cells of the editor, one by one (a run may cross into the right column)
+static unsigned *cellptr(int x, int y)
+{
+  int rx = scr_x(x, y), ry = scr_y(x, y);
+  if ((rx < 0) || (rx >= scrcolumns) || (ry < 0) || (ry >= scrrows)) return NULL;
+  return scrbuffer + (rx + ry * scrcolumns);
+}
+
 void printblank(int x, int y, int length)
 {
-  unsigned *dptr = scrbuffer + (x + y * MAX_COLUMNS);
+  unsigned *dptr;
 
   if (!gfxinitted) return;
   if (y < 0) return;
-  if (y >= MAX_ROWS) return;
+  if (y >= MAX_ROWS && x < SCR_RAW) return;
   if ((y == 36) && (x <= 21) && (length >= 50)) bottomprompt = 0;   // the question was answered
-  while (length--)
+  while (length-- > 0)
   {
-    setcharcolor(dptr, 0x20, 0x7);
-    dptr++;
+    if ((dptr = cellptr(x, y))) setcharcolor(dptr, 0x20, 0x7);
+    x++;
   }
 }
 
 void printblankc(int x, int y, int color, int length)
 {
-  unsigned *dptr = scrbuffer + (x + y * MAX_COLUMNS);
+  unsigned *dptr;
 
   if (!gfxinitted) return;
   if (y < 0) return;
-  if (y >= MAX_ROWS) return;
-  while (length--)
+  if (y >= MAX_ROWS && x < SCR_RAW) return;
+  while (length-- > 0)
   {
-    setcharcolor(dptr, 0x20, color);
-    dptr++;
+    if ((dptr = cellptr(x, y))) setcharcolor(dptr, 0x20, color);
+    x++;
   }
 }
 
@@ -327,6 +425,14 @@ void drawbox(int x, int y, int color, int sx, int sy)
   if (y >= MAX_ROWS) return;
   if (y+sy > MAX_ROWS) return;
   if ((!sx) || (!sy)) return;
+  // Cabrita: boxes are drawn where the start of the box goes
+  {
+    int rx = scr_x(x, y), ry = scr_y(x, y);
+    if ((rx + sx > scrcolumns) || (ry + sy > scrrows)) return;
+    x = rx; y = ry;
+  }
+  #undef MAX_COLUMNS
+  #define MAX_COLUMNS scrcolumns
 
   dptr = scrbuffer + (x + y * MAX_COLUMNS);
   dptr2 = scrbuffer + ((x+sx-1) + y * MAX_COLUMNS);
@@ -365,17 +471,20 @@ void drawbox(int x, int y, int color, int sx, int sy)
   setcharcolor(dptr, '+', color);
 }
 
+  #undef MAX_COLUMNS
+  #define MAX_COLUMNS 100
+
 void printbg(int x, int y, int color, int length)
 {
-  unsigned *dptr = scrbuffer + (x + y * MAX_COLUMNS);
+  unsigned *dptr;
 
   if (!gfxinitted) return;
   if (y < 0) return;
-  if (y >= MAX_ROWS) return;
-  while (length--)
+  if (y >= MAX_ROWS && x < SCR_RAW) return;
+  while (length-- > 0)
   {
-    setcolor(dptr, 15 | (color << 4));
-    dptr++;
+    if ((dptr = cellptr(x, y))) setcolor(dptr, 15 | (color << 4));
+    x++;
   }
 }
 
@@ -407,7 +516,7 @@ void fliptoscreen(void)
       // new background: repaint it and all the cells, then show everything at once
       gfx_redraw = 0;
       skin_lastmain = skin_mainscreen;
-      memset(prevscrbuffer, 0xff, MAX_COLUMNS*MAX_ROWS*sizeof(unsigned));
+      memset(prevscrbuffer, 0xff, MAX_SCRCOLUMNS*MAX_SCRROWS*sizeof(unsigned));
       if (gfx_lock())
       {
         skin_drawbackground(gfx_screen);
@@ -415,11 +524,11 @@ void fliptoscreen(void)
         full = 1;
       }
     }
-    skin_prepareframe(scrbuffer, prevscrbuffer, MAX_COLUMNS);
+    skin_prepareframe(scrbuffer, prevscrbuffer, scrcolumns);
     if (!gfx_lock()) return;
-    for (y = 0; y < MAX_ROWS; y++)
+    for (y = 0; y < scrrows; y++)
     {
-      for (x = 0; x < MAX_COLUMNS; x++)
+      for (x = 0; x < scrcolumns; x++)
       {
         if (*sptr != *cmpptr)
         {
@@ -437,7 +546,7 @@ void fliptoscreen(void)
       SDL_UpdateRect(gfx_screen, 0, 0, 0, 0);
       memset(region, 0, sizeof region);
     }
-    for (y = 0; y < MAX_ROWS; y++)
+    for (y = 0; y < scrrows; y++)
     {
       if (region[y])
       {
@@ -447,7 +556,9 @@ void fliptoscreen(void)
     }
     {
       // For testing: CABRITA_CAPTURA=file.bmp saves what is on screen after each update
-      const char *cap = getenv("CABRITA_CAPTURA");
+      static const char *cap = NULL;
+      static int capread = 0;
+      if (!capread) { cap = getenv("CABRITA_CAPTURA"); capread = 1; }   // not on every frame
       if (cap && *cap)
       {
         char tmp[MAX_PATHNAME + 8];
@@ -468,13 +579,13 @@ void fliptoscreen(void)
       int sx = oldmousepixelx / fontwidth;
       int ex = (oldmousepixelx + mousesizex - 1) / fontwidth;
 
-      if (ey >= MAX_ROWS) ey = MAX_ROWS - 1;
-      if (ex >= MAX_COLUMNS) ex = MAX_COLUMNS - 1;
+      if (ey >= scrrows) ey = scrrows - 1;
+      if (ex >= scrcolumns) ex = scrcolumns - 1;
 
       for (y = sy; y <= ey; y++)
       {
         for (x = sx; x <= ex; x++)
-          prevscrbuffer[y*MAX_COLUMNS+x] = 0xffffffff;
+          prevscrbuffer[y*scrcolumns+x] = 0xffffffff;
       }
     }
   }
@@ -483,15 +594,15 @@ void fliptoscreen(void)
   if (gfx_redraw)
   {
     gfx_redraw = 0;
-    memset(prevscrbuffer, 0xff, MAX_COLUMNS*MAX_ROWS*sizeof(unsigned));
+    memset(prevscrbuffer, 0xff, MAX_SCRCOLUMNS*MAX_SCRROWS*sizeof(unsigned));
   }
 
   if (!gfx_lock()) return;
 
   // Now redraw text on changed areas
-  for (y = 0; y < MAX_ROWS; y++)
+  for (y = 0; y < scrrows; y++)
   {
-    for (x = 0; x < MAX_COLUMNS; x++)
+    for (x = 0; x < scrcolumns; x++)
     {
       // Check if char changed
       if (*sptr != *cmpptr)
@@ -691,7 +802,7 @@ void fliptoscreen(void)
   {
     int sy = mousepixely / fontheight;
     int ey = (mousepixely + mousesizey - 1) / fontheight;
-    if (ey >= MAX_ROWS) ey = MAX_ROWS - 1;
+    if (ey >= scrrows) ey = scrrows - 1;
 
     gfx_drawsprite(mousepixelx, mousepixely, 0x1);
     for (y = sy; y <= ey; y++)
@@ -704,19 +815,22 @@ void fliptoscreen(void)
 
   // Redraw changed screen regions
   gfx_unlock();
-  for (y = 0; y < MAX_ROWS; y++)
+  for (y = 0; y < scrrows; y++)
   {
     if (region[y])
     {
-      SDL_UpdateRect(gfx_screen, 0, y*fontheight, MAX_COLUMNS*fontwidth, fontheight);
+      SDL_UpdateRect(gfx_screen, 0, y*fontheight, scrcolumns*fontwidth, fontheight);
       region[y] = 0;
     }
   }
 }
 
+void (*cabrita_tick)(void) = NULL;
+
 void getkey(void)
 {
   int c;
+  if (cabrita_tick) cabrita_tick();
   win_asciikey = 0;
   cursorflashdelay += win_getspeed(50);
 
@@ -734,6 +848,12 @@ void getkey(void)
   {
     mousex = mousepixelx / fontwidth;
     mousey = mousepixely / fontheight;
+  }
+  {
+    // Cabrita: from the grid back to the editor's coordinates (six voices)
+    int vx, vy;
+    scr_unmap((int)mousex, (int)mousey, &vx, &vy);
+    mousex = vx; mousey = vy;
   }
 
   if (mouseb) mouseheld++;
@@ -850,7 +970,7 @@ static int skin_reinit(void)
 {
   if (!skin_prepare(&fontwidth, &fontheight)) return 0;
   if (!gfx_init(skin_surfw, skin_surfh, 60, 0)) return 0;
-  if (!skin_init(gfx_screen, MAX_COLUMNS, MAX_ROWS, chardata)) return 0;
+  if (!skin_init(gfx_screen, scrcolumns, scrrows, chardata)) return 0;
   win_setmousemode(MOUSE_ALWAYS_VISIBLE);
   gfx_redraw = 1;
   return 1;

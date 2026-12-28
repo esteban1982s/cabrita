@@ -163,7 +163,7 @@ void cabrita_currenttempo(int *a, int *b)
 {
   int t = editorInfo.multiplier ? 6 * editorInfo.multiplier : 6;
   *a = *b = t;
-  for (int c = 0; c < MAX_CHN; c++)
+  for (int c = 0; c < numchannels; c++)
   {
     int o = 0, e = -1;
     while (o < songlen[0][c])
@@ -243,7 +243,7 @@ int cabrita_checknotes(char *where, int wherelen, int spanish)
   for (int i = 0; i < MAX_INSTR; i++) wavetable_range(i, &lo[i], &hi[i], &ab[i]);
   if (where && wherelen) where[0] = 0;
   for (int s = 0; s < MAX_SONGS; s++)
-    for (int c = 0; c < MAX_CHN; c++)
+    for (int c = 0; c < numchannels; c++)
     {
       if (songlen[s][c] <= 0) continue;
       int trans = 0, ins = 0;
@@ -278,6 +278,118 @@ int cabrita_checknotes(char *where, int wherelen, int spanish)
       }
     }
   return bad;
+}
+
+// ------------------------------------------------------------------ filter wrap
+//
+// The filter table adds the speed to the cutoff every frame for as many frames as the row
+// says, in 8 bits: past 0 or 255 the cutoff jumps to the other end (the sound suddenly opens
+// or closes). From every place the table is entered (instruments, command A in the patterns)
+// the table is followed with the cutoff it has at that point; a modulation row that takes it
+// out of 0-255 is marked. Rows reached before any cutoff is set are not judged.
+
+unsigned char cabrita_filtwrap[MAX_TABLELEN];
+
+static int filtsim(int start, unsigned *seen, unsigned gen)
+{
+  int ptr = start, known = 0, cut = 0, bad = 0;
+  for (int steps = 0; ptr > 0 && ptr <= MAX_TABLELEN && steps < 4096; steps++)
+  {
+    int key = (ptr - 1) * 257 + (known ? cut : 256);
+    if (seen[key] == gen) break;               // a loop with the same state: nothing new
+    seen[key] = gen;
+    int l = ltable[FTBL][ptr - 1], r = rtable[FTBL][ptr - 1];
+    if (l == 0xff) { ptr = r; continue; }      // jump (0 = stop)
+    if (l >= 0x80)
+    {
+      ptr++;                                   // filter type; may be followed by a cutoff set
+      if (ptr <= MAX_TABLELEN && !ltable[FTBL][ptr - 1]) { cut = rtable[FTBL][ptr - 1]; known = 1; ptr++; }
+      continue;
+    }
+    if (!l) { cut = r; known = 1; ptr++; continue; }
+    if (known)
+    {
+      int end = cut + l * (signed char)r;
+      if (end < 0 || end > 255)
+      {
+        if (!cabrita_filtwrap[ptr - 1]) bad++;
+        cabrita_filtwrap[ptr - 1] = 1;
+      }
+      cut = end & 0xff;
+    }
+    ptr++;
+  }
+  return bad;
+}
+
+int cabrita_checkfilter(char *where, int wherelen, int spanish)
+{
+  // cheap enough to run on every redraw of the tables: no clearing, a new generation per entry
+  static unsigned seen[257 * MAX_TABLELEN], gen = 0;
+  int bad = 0;
+  memset(cabrita_filtwrap, 0, sizeof cabrita_filtwrap);
+  if (where && wherelen) where[0] = 0;
+  for (int i = 1; i < MAX_INSTR; i++)
+  {
+    if (!instr[i].ptr[FTBL]) continue;
+    if (!++gen) { memset(seen, 0, sizeof seen); gen = 1; }
+    int n = filtsim(instr[i].ptr[FTBL], seen, gen);
+    if (n && !bad && where && wherelen)
+    {
+      int row = 0;
+      for (int k = 0; k < MAX_TABLELEN; k++) if (cabrita_filtwrap[k]) { row = k + 1; break; }
+      snprintf(where, wherelen, spanish ? "fila %02X, del instrumento %02X «%s»"
+                                        : "row %02X, from instrument %02X \"%s\"",
+               row, i, instr[i].name);
+    }
+    bad += n;
+  }
+  for (int e = 0; e < MAX_PATT; e++)
+    for (int row = 0; row < MAX_PATTROWS; row++)
+    {
+      unsigned char *p = &pattern[e][row * 4];
+      if (p[0] == ENDPATT) break;
+      if (p[2] != CMD_SETFILTERPTR || !p[3]) continue;
+      if (!++gen) { memset(seen, 0, sizeof seen); gen = 1; }
+      int n = filtsim(p[3], seen, gen);
+      if (n && !bad && where && wherelen)
+      {
+        int first = 0;
+        for (int k = 0; k < MAX_TABLELEN; k++) if (cabrita_filtwrap[k]) { first = k + 1; break; }
+        snprintf(where, wherelen, spanish ? "fila %02X, del comando A del patrón %02X (fila %02X)"
+                                          : "row %02X, from command A in pattern %02X (row %02X)",
+                 first, e, row);
+      }
+      bad += n;
+    }
+  return bad;
+}
+
+// ------------------------------------------------------------------ marks in the pattern grid
+//
+// Rows where the exported .sid starts a note late (ADSR bug), found by Verify Project. A mark
+// keeps the note and instrument it had: once the row is edited it is no longer shown.
+
+static unsigned char markon[MAX_PATT][MAX_PATTROWS];
+static unsigned char markrow[MAX_PATT][MAX_PATTROWS][2];
+
+void cabrita_clearmarks(void)
+{
+  memset(markon, 0, sizeof markon);
+}
+
+void cabrita_setmark(int patt, int row)
+{
+  if (patt < 0 || patt >= MAX_PATT || row < 0 || row >= MAX_PATTROWS) return;
+  markon[patt][row] = 1;
+  markrow[patt][row][0] = pattern[patt][row * 4];
+  markrow[patt][row][1] = pattern[patt][row * 4 + 1];
+}
+
+int cabrita_ismarked(int patt, int row)
+{
+  if (patt < 0 || patt >= MAX_PATT || row < 0 || row >= MAX_PATTROWS || !markon[patt][row]) return 0;
+  return markrow[patt][row][0] == pattern[patt][row * 4] && markrow[patt][row][1] == pattern[patt][row * 4 + 1];
 }
 
 double cabrita_naturalbpm(void)

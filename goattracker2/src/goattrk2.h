@@ -81,11 +81,7 @@ extern unsigned sidaddress;
 extern unsigned b;
 extern unsigned mr;
 extern unsigned writer;
-extern unsigned hardsid;
-extern unsigned catweasel;
 extern unsigned interpolate;
-extern unsigned hardsidbufinteractive;
-extern unsigned hardsidbufplayback;
 extern float basepitch;
 extern char configbuf[MAX_PATHNAME];
 extern char loadedsongfilename[MAX_FILENAME];
@@ -99,7 +95,7 @@ extern char packedpath[MAX_PATHNAME];
 extern char *programname;
 extern char *patchname;
 extern char *notename[];
-extern char textbuffer[MAX_PATHNAME];
+extern char textbuffer[MAX_TEXTBUFFER];
 extern unsigned char hexkeytbl[16];
 extern unsigned char datafile[];
 #endif
@@ -115,6 +111,8 @@ void converthex(void);
 void docommand(void);
 void onlinehelp(int standalone, int context);
 void mousecommands(void);
+void cabrita_probarmute(const char *pm);   // Cabrita: test of the mute/solo buttons
+extern void (*cabrita_probarmute_luego)(const char *pm);   // set by goattrk2 only (not gt2reloc)
 void generalcommands(void);
 void load(void);
 void save(void);

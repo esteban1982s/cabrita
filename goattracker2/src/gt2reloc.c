@@ -21,9 +21,6 @@
 
 #define GOATTRK2_C
 
-#ifdef __WIN32__
-#include <windows.h>
-#endif
 
 #include "goattrk2.h"
 #include "bme.h"
@@ -57,6 +54,7 @@ unsigned adparam = 0x0f00;
 unsigned ntsc = 0;
 unsigned patterndispmode = 0;
 unsigned sidaddress = 0xd400;
+unsigned sid2address = 0xd500;   // Cabrita: segundo SID de los proyectos de 6 voces (-L con 8 cifras: SID2SID1)
 unsigned finevibrato = 1;
 unsigned optimizepulse = 1;
 unsigned optimizerealtime = 1;
@@ -65,12 +63,8 @@ unsigned customclockrate = 0;
 unsigned b = DEFAULTBUF;
 unsigned mr = DEFAULTMIXRATE;
 unsigned writer = 0;
-unsigned hardsid = 0;
-unsigned catweasel = 0;
 unsigned interpolate = 0;
 unsigned residdelay = 0;
-unsigned hardsidbufinteractive = 20;
-unsigned hardsidbufplayback = 400;
 float basepitch = 0.0f;
 
 char configbuf[MAX_PATHNAME];
@@ -87,16 +81,12 @@ char packedsongname[MAX_PATHNAME];
 char *programname = PROGRAMNAME;
 char *patchname = PATCHNAME;
 
-char textbuffer[MAX_PATHNAME];
+char textbuffer[MAX_TEXTBUFFER];
 
 extern unsigned char datafile[];
 
-#ifdef __WIN32__
-FILE *STDOUT, *STDERR;
-#else
 #define STDOUT stdout
 #define STDERR stderr
-#endif
 
 void usage(void)
 {
@@ -124,20 +114,45 @@ void usage(void)
     fprintf(STDOUT, "-?   Show options\n");
 }
 
+// Cabrita: gt2reloc --filas tema.sng cuadros
+// Corre el reproductor del editor sin sonido y escribe, para cada voz, en qué cuadro lee cada
+// fila: «cuadro voz patrón fila» (voz desde 1, patrón y fila en decimal). La nota suena unos
+// cuadros después (el hard restart y el arranque del .sid): un ataque del .sid en el cuadro F es
+// de la última fila leída antes de F - 2. Sirve para ubicar en la grilla lo que el medidor
+// (cabrita-sid) encuentra en un cuadro del .sid.
+static int cabrita_filas(const char *name, long frames)
+{
+  long f;
+  int c, lastp[MAX_CHN], lastr[MAX_CHN];
+  if (strlen(name) >= MAX_FILENAME) { fprintf(STDERR, "error: song file name too long.\n"); return 1; }
+  strcpy(songfilename, name);
+  if (!loadsong()) { fprintf(STDERR, "error: could not open %s\n", name); return 1; }
+  initchannels();
+  initsong(0, PLAY_BEGINNING);
+  for (c = 0; c < MAX_CHN; c++) lastp[c] = lastr[c] = -1;
+  for (f = 0; f < frames; f++)
+  {
+    playroutine();
+    if (!isplaying()) break;
+    for (c = 0; c < numchannels; c++)
+    {
+      int p = chn[c].pattnum, r;
+      if ((chn[c].pattptr == 0x7fffffff) || (chn[c].pattptr < 4)) continue;
+      r = chn[c].pattptr / 4 - 1;   // la fila ya leída (el puntero apunta a la siguiente)
+      if ((p != lastp[c]) || (r != lastr[c]))
+      {
+        fprintf(STDOUT, "%ld %d %d %d\n", f, c + 1, p, r);
+        lastp[c] = p; lastr[c] = r;
+      }
+    }
+  }
+  return 0;
+}
+
 int main(int argc, char **argv)
 {
   int c;
 
-#ifdef __WIN32__
-  /*
-    SDL_Init() reroutes stdout and stderr, either to stdout.txt and stderr.txt
-    or to nirwana. simply reopening these handles does, other than suggested on
-    some web pages, not work reliably - opening new files on CON using different
-    handles however does.
-  */
-  STDOUT = fopen("CON", "w");
-  STDERR = fopen("CON", "w");
-#endif
 
   programname += sizeof "$VER:";
   // Open datafile
@@ -147,8 +162,16 @@ int main(int argc, char **argv)
   initchannels();
   clearsong(1,1,1,1,1);
 
+  if ((argc >= 4) && (!strcmp(argv[1], "--filas")))
+    return cabrita_filas(argv[2], atol(argv[3]));
+
   // get input- and output file names
   if (argc >= 3) {
+      // Cabrita: a long path used to overflow these buffers
+      if ((strlen(argv[1]) >= MAX_FILENAME) || (strlen(argv[2]) >= MAX_PATHNAME)) {
+          fprintf(STDERR, "error: file name too long.\n");
+          exit(-1);
+      }
       strcpy(songfilename, argv[1]);
       strcpy(packedsongname, argv[2]);
   } else {
@@ -158,7 +181,10 @@ int main(int argc, char **argv)
 
   // Load song
   if (strlen(songfilename)) {
-      loadsong();
+      if (!loadsong()) {
+          fprintf(STDERR, "error: could not open %s\n", songfilename);
+          exit(-1);
+      }
   } else {
       fprintf(STDERR, "error: no song filename given.\n");
       exit (-1);
@@ -200,11 +226,7 @@ int main(int argc, char **argv)
   // Scan command line
   for (c = 3; c < argc; c++)
   {
-    #ifdef __WIN32__
-    if ((argv[c][0] == '-') || (argv[c][0] == '/'))
-    #else
     if (argv[c][0] == '-')
-    #endif
     {
       switch(toupper(argv[c][1]))
       {
@@ -337,6 +359,7 @@ int main(int argc, char **argv)
   adparam &= 0xffff;
   zeropageadr &= 0xff;
   playeradr &= 0xff00;
+  if (sidaddress > 0xffff) sid2address = sidaddress >> 16;   // Cabrita
   sidaddress &= 0xffff;
 
   if (multiplier > 16) multiplier = 16;

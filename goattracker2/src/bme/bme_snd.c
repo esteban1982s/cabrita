@@ -221,8 +221,37 @@ static void snd_uninitmixer(void)
     }
 }
 
+// Cabrita: how the audio callbacks keep up, for tests (CABRITA_PROBAR_AUDIO). While measuring
+// the device gets silence: the emulation runs with its real load and nothing is heard.
+#include <time.h>
+int snd_measure = 0;
+long snd_cbcount = 0;            // callbacks so far
+int snd_cbframes = 0;            // sample frames per callback
+double snd_cbmaxdur = 0.0;       // longest callback, seconds
+double snd_cbsumdur = 0.0;
+double snd_cbmaxgap = 0.0;       // longest time between the starts of two callbacks, seconds
+static double snd_cblast = 0.0;
+
 static void snd_mixer(void *userdata, Uint8 *stream, int len)
 {
+    if (snd_measure)
+    {
+        struct timespec ts;
+        double t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        t0 = ts.tv_sec + ts.tv_nsec * 1e-9;
+        snd_mixdata(stream, len);
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        t1 = ts.tv_sec + ts.tv_nsec * 1e-9;
+        if (snd_cbcount && (t0 - snd_cblast > snd_cbmaxgap)) snd_cbmaxgap = t0 - snd_cblast;
+        if (t1 - t0 > snd_cbmaxdur) snd_cbmaxdur = t1 - t0;
+        snd_cbsumdur += t1 - t0;
+        snd_cblast = t0;
+        snd_cbcount++;
+        snd_cbframes = snd_samplesize ? len / snd_samplesize : 0;
+        memset(stream, 0, len);
+        return;
+    }
     snd_mixdata(stream, len);
 }
 

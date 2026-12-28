@@ -168,7 +168,8 @@ void onlinehelp(int standalone,int context)
     "SHIFT+O,P Shrink/expand pattern",
     "SHIFT+X,C,V Cut,copy,paste pattern",
     "SHIFT+Z Cycle autoadvance-mode",
-    "SHIFT+1,2,3 Mute channel",
+    "SHIFT+1-6 Mute channel",
+    "Click M,S Mute / solo channel",
     NULL
   };
 
@@ -401,7 +402,8 @@ void onlinehelp(int standalone,int context)
     "SHIFT+O,P Comprimir / expandir",
     "SHIFT+X,C,V Cortar / copiar / pegar",
     "SHIFT+Z Avance automático",
-    "SHIFT+1,2,3 Silenciar canal",
+    "SHIFT+1-6 Silenciar canal",
+    "Clic en M,S Silenciar / solo",
     NULL
   };
 

@@ -41,6 +41,8 @@ unsigned char pattused[MAX_PATT];
 unsigned char pattmap[MAX_PATT];
 unsigned char instrused[MAX_INSTR];
 unsigned char instrmap[MAX_INSTR];
+#define BIGINSTRESC 0x3f
+int bigrelocinstr = 0;   // Cabrita: el .sid lleva más de 63 instrumentos
 unsigned char tableused[MAX_TABLES][MAX_TABLELEN+1];
 unsigned char tablemap[MAX_TABLES][MAX_TABLELEN+1];
 int pattoffset[MAX_PATT];
@@ -89,12 +91,8 @@ struct membuf src = STATIC_MEMBUF_INIT;
 struct membuf dest = STATIC_MEMBUF_INIT;
 
 #ifdef GT2RELOC
-#ifdef __WIN32__
-extern FILE *STDOUT, *STDERR;
-#else
 #define STDOUT stdout
 #define STDERR stderr
-#endif
 extern char packedsongname[MAX_PATHNAME];
 #define clearscreen()
 #define fliptoscreen()
@@ -111,6 +109,7 @@ void relocator(void)
 #endif
   unsigned char *packeddata = NULL;
   char *playername = "player.s";
+  extern unsigned sid2address;          // Cabrita: segundo SID (proyectos de 6 voces), $D500 por defecto
 
   int tableerrortype = TYPE_NONE;
   int tableerrorcause = CAUSE_NONE;
@@ -151,7 +150,7 @@ void relocator(void)
   unsigned char *pattwork = NULL;
   unsigned char *instrwork = NULL;
 
-  channels = 3;
+  channels = (numchannels > 3) ? 6 : 3;   // Cabrita: 6 voces usan el reproductor estéreo
   fixedparams = 1;
   simplepulse = 1;
   firstnote = MAX_NOTES-1;
@@ -205,12 +204,10 @@ void relocator(void)
   // Calculate amount of songs with nonzero length
   for (c = 0; c < MAX_SONGS; c++)
   {
-    if ((songlen[c][0]) &&
-        (songlen[c][1]) &&
-        (songlen[c][2]))
+    if (songhasdata(c))
     {
       // See which patterns are used in this song
-      for (d = 0; d < MAX_CHN; d++)
+      for (d = 0; d < numchannels; d++)
       {
         songdatasize += songlen[c][d]+2;
         for (e = 0; e < songlen[c][d]; e++)
@@ -261,10 +258,13 @@ void relocator(void)
   }
 
   // Optimize amount of used channels
-  if (!chnused[2])
-    channels = 2;
-  if ((!chnused[1]) && (!chnused[2]))
-    channels = 1;
+  if (numchannels == 3)
+  {
+    if (!chnused[2])
+      channels = 2;
+    if ((!chnused[1]) && (!chnused[2]))
+      channels = 1;
+  }
 
   if (!songs)
   {
@@ -292,7 +292,7 @@ void relocator(void)
 
         if ((pattern[c][d*4] == KEYOFF) || (pattern[c][d*4] == KEYON))
           nogate = 0;
-        if (pattern[c][d*4+1])
+        if ((pattern[c][d*4+1]) && (pattern[c][d*4+1] < MAX_INSTR))
           instrused[pattern[c][d*4+1]] = 1;
         if (pattern[c][d*4+2])
           noeffects = 0;
@@ -362,6 +362,7 @@ void relocator(void)
   freenormal = 1;
   freenohr = freenormal + numnormal;
   freelegato = freenohr + numnohr;
+  bigrelocinstr = (numnormal + numnohr + numlegato) >= GT2_MAX_INSTR;
 
   // Build the instrument-mapping
   for (c = 0; c < MAX_INSTR; c++)
@@ -640,11 +641,18 @@ void relocator(void)
     playerversion |= PLAYER_BUFFERED;
 
   // Sound effect or ghostreg players always use full 3 channels
-  if ((playerversion & PLAYER_SOUNDEFFECTS) || (playerversion & PLAYER_FULLBUFFERED) || (playerversion & PLAYER_ZPGHOSTREGS))
+  if ((numchannels == 3) && ((playerversion & PLAYER_SOUNDEFFECTS) || (playerversion & PLAYER_FULLBUFFERED) || (playerversion & PLAYER_ZPGHOSTREGS)))
     channels = 3;
 
+  // Cabrita, 6 voces: el reproductor del GoatTracker Stereo escribe siempre con búfer y no tiene ghostregs
+  if (numchannels > 3)
+  {
+    playerversion |= PLAYER_BUFFERED;
+    playerversion &= ~(PLAYER_ZPGHOSTREGS | PLAYER_FULLBUFFERED);
+  }
+
   // Allocate memory for song-orderlists
-  songtblsize = songs*6;
+  songtblsize = songs*2*numchannels;
   songwork = (unsigned char*)malloc(songdatasize);
   if (!songwork)
   {
@@ -659,11 +667,9 @@ void relocator(void)
   songdatasize = 0;
   for (c = 0; c < songs; c++)
   {
-    if ((songlen[c][0]) &&
-        (songlen[c][1]) &&
-        (songlen[c][2]))
+    if (songhasdata(c))
     {
-      for (d = 0; d < MAX_CHN; d++)
+      for (d = 0; d < numchannels; d++)
       {
         songoffset[c][d] = songdatasize;
         songsize[c][d] = songlen[c][d] + 2;
@@ -706,7 +712,7 @@ void relocator(void)
     }
     else
     {
-      for (d = 0; d < MAX_CHN; d++)
+      for (d = 0; d < numchannels; d++)
       {
         songoffset[c][d] = songdatasize;
         songsize[c][d] = 0;
@@ -1092,6 +1098,7 @@ void relocator(void)
   insertdefine("base", playeradr);
   insertdefine("zpbase", zeropageadr);
   insertdefine("SIDBASE", sidaddress);
+  if (numchannels > 3) insertdefine("SID2BASE", sid2address);
 
   // Insert conditionals
   insertdefine("SOUNDSUPPORT", (playerversion & PLAYER_SOUNDEFFECTS) ? 1 : 0);
@@ -1144,10 +1151,12 @@ void relocator(void)
   insertdefine("NUMHRINSTR", numnormal);
   insertdefine("NUMNOHRINSTR", numnohr);
   insertdefine("NUMLEGATOINSTR", numlegato);
+  // Cabrita: más de 63 instrumentos en el .sid: el byte $3F avisa que el número va en el byte siguiente
+  insertdefine("BIGINSTR", bigrelocinstr);
   insertdefine("ADPARAM", editorInfo.adparam >> 8);
   insertdefine("SRPARAM", editorInfo.adparam & 0xff);
-  if ((instr[MAX_INSTR-1].ad >= 2) && (!(instr[MAX_INSTR-1].ptr[WTBL])))
-    insertdefine("DEFAULTTEMPO", instr[MAX_INSTR-1].ad - 1);
+  if ((instr[TEMPO_INSTR].ad >= 2) && (!(instr[TEMPO_INSTR].ptr[WTBL])))
+    insertdefine("DEFAULTTEMPO", instr[TEMPO_INSTR].ad - 1);
   else
     insertdefine("DEFAULTTEMPO", editorInfo.multiplier ? (editorInfo.multiplier*6-1) : 5);
 
@@ -1161,6 +1170,8 @@ void relocator(void)
   // Insert source code of player
   if (sid_usealtorder(editorInfo.adparam))      // Cabrita: safe write order by default
     playername = "altplayer.s";
+  if (numchannels > 3)                          // Cabrita: 6 voces, reproductores del GoatTracker Stereo
+    playername = sid_usealtorder(editorInfo.adparam) ? "altplayer2.s" : "player2.s";
 
   if (!insertfile(playername))
   {
@@ -1195,13 +1206,13 @@ void relocator(void)
 
   // Insert songtable
   insertlabel("mt_songtbllo");
-  for (c = 0; c < songs*3; c++)
+  for (c = 0; c < songs*numchannels; c++)
   {
     sprintf(textbuffer, "mt_song%d", c);
     insertaddrlo(textbuffer);
   }
   insertlabel("mt_songtblhi");
-  for (c = 0; c < songs*3; c++)
+  for (c = 0; c < songs*numchannels; c++)
   {
     sprintf(textbuffer, "mt_song%d", c);
     insertaddrhi(textbuffer);
@@ -1388,9 +1399,9 @@ void relocator(void)
   // Insert orderlists
   for (c = 0; c < songs; c++)
   {
-    for (d = 0; d < MAX_CHN; d++)
+    for (d = 0; d < numchannels; d++)
     {
-      sprintf(textbuffer, "mt_song%d", c*3+d);
+      sprintf(textbuffer, "mt_song%d", c*numchannels+d);
       insertlabel(textbuffer);
       insertbytes(&songwork[songoffset[c][d]], songsize[c][d]);
     }
@@ -1604,6 +1615,7 @@ void relocator(void)
   if (fileformat == FORMAT_SID)
   {
     unsigned char ident[] = {'P', 'S', 'I', 'D', 0x00, 0x02, 0x00, 0x7c};
+    if (numchannels > 3) ident[5] = 0x03;       // Cabrita: PSID v3 (dos SID)
     unsigned char byte;
     // Identification
     fwrite(ident, sizeof ident, 1, songhandle);
@@ -1682,13 +1694,15 @@ void relocator(void)
       else byte = 4;
     if (editorInfo.sidmodel) byte |= 32;
       else byte |= 16;
+    if (numchannels > 3)                        // Cabrita: el segundo SID, del mismo modelo
+      byte |= editorInfo.sidmodel ? 128 : 64;
     fwrite8(songhandle, byte);
 
-    // Reserved longword
+    // Reserved longword (PSID v3: start page, page length, second SID address, reserved)
     byte = 0x00;
     fwrite8(songhandle, byte);
     fwrite8(songhandle, byte);
-    fwrite8(songhandle, byte);
+    fwrite8(songhandle, (numchannels > 3) ? ((sid2address & 0x0ff0) >> 4) : 0x00);
     fwrite8(songhandle, byte);
 
     // Load address
@@ -1856,6 +1870,9 @@ int packpattern(unsigned char *dest, unsigned char *src, int rows)
     // Instrument change with mapping
     if (temp1[c*4+1])
     {
+      // Cabrita: con más de 63 instrumentos, $3F seguido del número
+      if (bigrelocinstr && (instrmap[INSTRCHG+temp1[c*4+1]] >= BIGINSTRESC))
+        temp2[destsizeim++] = BIGINSTRESC;
       temp2[destsizeim++] = instrmap[INSTRCHG+temp1[c*4+1]];
     }
     // Rest+FX
@@ -1898,6 +1915,9 @@ int packpattern(unsigned char *dest, unsigned char *src, int rows)
     // There must be no instrument or command changes on the row to be packed
     if (temp2[c] < FX)
     {
+      // Cabrita: el número que sigue a $3F es parte del cambio de instrumento
+      if (bigrelocinstr && (temp2[c] == BIGINSTRESC))
+        dest[destsize++] = temp2[c++];
       dest[destsize++] = temp2[c++];
       packok = 0;
     }

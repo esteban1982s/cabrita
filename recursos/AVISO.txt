@@ -1,18 +1,19 @@
 CABRITA — aviso de licencia / license notice
 ============================================
 
-Cabrita 0.2
+Cabrita 0.3
 Copyright © 2026 Esteban Sebastiani
 
 Cabrita es un programa derivado de GoatTracker 2.76 «Silver Fork»
 (© Lasse Öörni y colaboradores; ver «Acerca de Cabrita» para todos los créditos).
 Fue modificado en 2026: interfaz nueva para macOS (temas, menús, cuadros nativos,
-idioma automático), orden de escritura del SID sin «ADSR bug», correcciones del
+idioma automático), proyectos de seis voces con dos SID, hasta 127 instrumentos,
+motor de emulación reSIDfp, orden de escritura del SID sin «ADSR bug», correcciones del
 exportador gt2reloc y otros cambios. Los archivos modificados están marcados en
 el código fuente, y la lista de cambios está en CAMBIOS.md.
 
-Código fuente: el instalador (Cabrita-0.2.dmg) trae el código fuente completo
-en cabrita-0.2-fuente.tar.gz, con las instrucciones para compilarlo. También está
+Código fuente: el instalador (Cabrita-0.3.dmg) trae el código fuente completo
+en cabrita-0.3-fuente.tar.gz, con las instrucciones para compilarlo. También está
 en https://github.com/esteban1982s/cabrita
 
 Este programa es software libre: podés redistribuirlo y/o modificarlo bajo los
@@ -24,6 +25,11 @@ está a continuación.
 
 Componentes incluidos:
 - reSID / reSID-fp (Dag Lem, Antti S. Lankila): GPL v2 o posterior.
+- libresidfp 1.3.1, el motor reSIDfp del proyecto libsidplayfp (Dag Lem, Antti S. Lankila,
+  Leandro Nini): GPL v2 o posterior. Con un solo agregado, marcado en el código (lectura
+  del nivel de las envolventes para los medidores).
+- Reproductores para dos SID de GoatTracker Stereo 2.77 (Lasse Öörni, «Cadaver»): GPL v2
+  o posterior.
 - Ensamblador 6510 de Exomizer 2 (Magnus Lind): incluido en GoatTracker.
 - SDL 3, sdl2-compat y sdl12-compat (Sam Lantinga y colaboradores): licencia zlib.
 
