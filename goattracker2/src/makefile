@@ -17,6 +17,8 @@ CFLAGS+=`sdl-config --cflags`
 SDLLIBS=`sdl-config --libs`
 endif
 PREFIX=../linux/
+# Cabrita: git does not keep empty folders
+$(shell mkdir -p $(PREFIX))
 SUFFIX=
 LIBS+=$(SDLLIBS)
 

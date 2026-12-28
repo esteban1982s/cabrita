@@ -283,7 +283,8 @@ Se sacó del código; todo lo sacado quedó guardado en `_backups/heredado-20261
 ## Compilar desde el repositorio (2026-12-28)
 
 `make` arma `bme/datafile` y `bme/dat2inc` cuando los necesita (`makefile.common`). Antes, quien bajaba el código con
-git podía encontrarse con que faltaban, porque cambian las fechas de los archivos. No van compilados en la fuente.
+git podía encontrarse con que faltaban, porque cambian las fechas de los archivos. No van compilados en la fuente. `make` también crea la carpeta `linux/`, que git
+no traía.
 
 ## Archivos modificados
 
